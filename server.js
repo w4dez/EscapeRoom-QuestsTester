@@ -1,27 +1,34 @@
 #!/usr/bin/env node
 'use strict';
 
-// EscapeAI prototype server. No dependencies: Node built-ins only.
-// Host routing:  admin.<domain> -> teacher editor, live.<domain> -> phone player, otherwise -> public dashboard.
-// Local testing: http://localhost:3000/admin, /live, /
+// EscapeAI prototype server. Storage: MySQL via DATABASE_URL. Only dependency: mysql2.
+// Host routing:  live.<domain> (or /live) -> phone player, everything else -> app (login first).
+// Local testing: http://localhost:3000/ (app), /live?c=<id> (player)
 
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const mysql = require('mysql2/promise');
 
 const PORT = Number(process.env.PORT) || 3000;
-const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'escape-admin';
+const DATABASE_URL = process.env.DATABASE_URL;
 const LIVE_URL = process.env.LIVE_URL || `http://localhost:${PORT}/live`;
-const DATA_FILE = process.env.DATA_FILE || path.join(__dirname, 'data.json');
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const COOKIE_NAME = 'ea_admin';
+const ROLES = ['admin', 'user'];
+const STATUSES = ['idea', 'in_progress', 'ready_for_testing', 'official'];
+// admin: edits everything directly, accepts or rejects versions, manages users and authors.
+// user: creates and edits challenges they author. Their edits become pending versions until an admin accepts them.
 
-if (!process.env.ADMIN_PASSWORD) {
-  console.warn('WARNING: ADMIN_PASSWORD not set, using the insecure default. Set it before going live.');
+if (!DATABASE_URL) {
+  console.error('DATABASE_URL is not set, e.g. mysql://user:pass@127.0.0.1:3306/EscapeAI');
+  process.exit(1);
 }
 
-const PAGES = { admin: 'admin.html', live: 'live.html', dashboard: 'index.html' };
+const pool = mysql.createPool(DATABASE_URL);
+
+const PAGES = { app: 'index.html', live: 'live.html' };
 const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -37,76 +44,39 @@ class HttpError extends Error {
   }
 }
 
-// ---------- storage (JSON file, rewritten atomically on every change) ----------
+// ---------- database check ----------
 
-function seedDb() {
-  return {
-    challenges: [
-      {
-        id: 'c-lab-drawer',
-        title: 'The Locked Lab Drawer',
-        location: 'Room 204, Chemistry',
-        category: 'Chemistry',
-        difficulty: 2,
-        estimatedMinutes: 10,
-        description: 'A drawer is sealed with a 4-digit code. The clues are hidden on the periodic table posters.',
-        instructions: [
-          'Find the 4 posters on the back wall.',
-          'Each poster has one element highlighted in red.',
-          'Convert the atomic numbers of those elements into digits, in poster order.',
-          'Enter the 4-digit code on the drawer lock.',
-        ],
-        materials: ['Periodic table posters', 'Pen and paper'],
-        hints: [
-          'Have you checked what the highlighted numbers on the posters stand for?',
-          'Each highlighted element is identified by its atomic number. Read the posters left to right.',
-          'The code is 4 digits: the atomic numbers of the highlighted elements, in poster order.',
-        ],
-        updatedAt: new Date().toISOString(),
-      },
-      {
-        id: 'c-caesar',
-        title: "Caesar's Message",
-        location: 'Room 110, Library',
-        category: 'English',
-        difficulty: 1,
-        estimatedMinutes: 8,
-        description: 'An envelope contains a message encrypted with a Caesar cipher. Decode it to get the password for the next envelope.',
-        instructions: [
-          'Use the cipher wheel printout to decode the message.',
-          'Shift each letter back by 3 positions.',
-          'The decoded word is the password for the next envelope.',
-        ],
-        materials: ['Cipher wheel printout', 'Sealed envelope'],
-        hints: [
-          'Have you tried shifting the letters back through the alphabet?',
-          'Each letter moves back 3 places: A becomes X, B becomes Y, C becomes Z.',
-          'Decode "KHOOR" by shifting every letter back 3. Your password is the decoded word.',
-        ],
-        updatedAt: new Date().toISOString(),
-      },
-    ],
-    attempts: [],
-  };
-}
+// The schema and the accounts come from escapeai-seed.sql. The server never creates tables or accounts.
+const REQUIRED_TABLES = ['users', 'challenges', 'challenge_versions', 'attempts'];
 
-function loadDb() {
-  if (!fs.existsSync(DATA_FILE)) {
-    const seeded = seedDb();
-    writeDb(seeded);
-    return seeded;
+async function checkDb() {
+  const [rows] = await pool.query('SELECT TABLE_NAME AS name FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE()');
+  const present = new Set(rows.map((r) => r.name));
+  const missing = REQUIRED_TABLES.filter((t) => !present.has(t));
+  if (missing.length) {
+    throw new Error(`missing tables: ${missing.join(', ')}. Load the schema with: mysql -h <host> -u <user> -p < escapeai-seed.sql`);
   }
-  return JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
+  const [[{ n }]] = await pool.query('SELECT COUNT(*) AS n FROM users');
+  if (n === 0) {
+    console.warn('WARNING: the users table is empty, so nobody can log in. Load escapeai-seed.sql to add the admin accounts.');
+  }
 }
 
-function writeDb(data) {
-  const tmp = `${DATA_FILE}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(data, null, 2));
-  fs.renameSync(tmp, DATA_FILE);
+// ---------- passwords ----------
+
+function hashPassword(password) {
+  const salt = crypto.randomBytes(16);
+  const hash = crypto.scryptSync(password, salt, 64);
+  return `scrypt$${salt.toString('hex')}$${hash.toString('hex')}`;
 }
 
-let db = loadDb();
-const adminTokens = new Set();
+function verifyPassword(password, stored) {
+  const [scheme, saltHex, hashHex] = String(stored).split('$');
+  if (scheme !== 'scrypt' || !saltHex || !hashHex) return false;
+  const expected = Buffer.from(hashHex, 'hex');
+  const actual = crypto.scryptSync(password, Buffer.from(saltHex, 'hex'), expected.length);
+  return crypto.timingSafeEqual(actual, expected);
+}
 
 // ---------- validation ----------
 
@@ -119,12 +89,31 @@ const cleanList = (v) => {
   const items = Array.isArray(v) ? v : String(v ?? '').split('\n');
   return items.map((s) => cleanStr(s, 300)).filter(Boolean).slice(0, 50);
 };
+const cleanEmail = (v) => {
+  const email = cleanStr(v, 190).toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new HttpError(400, 'Enter a valid email address');
+  return email;
+};
+const cleanRole = (v) => {
+  if (!ROLES.includes(v)) throw new HttpError(400, `Role must be one of: ${ROLES.join(', ')}`);
+  return v;
+};
+const cleanPassword = (v) => {
+  const s = String(v ?? '');
+  if (s.length < 4) throw new HttpError(400, 'Password must be at least 4 characters');
+  return s;
+};
+const cleanStatus = (v) => {
+  const status = v ?? 'idea';
+  if (!STATUSES.includes(status)) throw new HttpError(400, `Status must be one of: ${STATUSES.join(', ')}`);
+  return status;
+};
 
-function cleanChallenge(input, id) {
+// The content of one challenge version, as typed in the editor.
+function cleanVersion(input) {
   const title = cleanStr(input.title, 120);
   if (!title) throw new HttpError(400, 'Title is required');
   return {
-    id,
     title,
     location: cleanStr(input.location, 120),
     category: cleanStr(input.category, 60),
@@ -134,28 +123,94 @@ function cleanChallenge(input, id) {
     instructions: cleanList(input.instructions),
     materials: cleanList(input.materials),
     hints: cleanList(input.hints),
-    updatedAt: new Date().toISOString(),
+    status: cleanStatus(input.status),
+    note: cleanStr(input.note, 2000),
   };
 }
 
-// Hint text is only sent once a player reveals it, so public responses never include it.
-function publicChallenge(c) {
-  const { hints, ...rest } = c;
-  return { ...rest, hintCount: hints.length };
+// ---------- row mapping ----------
+
+const parseJson = (v) => (typeof v === 'string' ? JSON.parse(v) : v);
+
+const VERSION_FIELDS = ['title', 'location', 'category', 'difficulty', 'estimated_minutes', 'description',
+  'instructions', 'materials', 'hints', 'status', 'note'];
+
+const VERSION_SELECT = `SELECT v.*, cb.email AS created_by_email, dd.email AS decided_by_email
+  FROM challenge_versions v
+  LEFT JOIN users cb ON cb.id = v.created_by
+  LEFT JOIN users dd ON dd.id = v.decided_by`;
+
+const CHALLENGE_SELECT = `SELECT c.id, c.author_id, c.current_version_id, c.created_at, ua.email AS author_email
+  FROM challenges c LEFT JOIN users ua ON ua.id = c.author_id`;
+
+function toVersion(r) {
+  return {
+    versionId: r.id,
+    challengeId: r.challenge_id,
+    version: r.version,
+    state: r.state,
+    title: r.title,
+    location: r.location,
+    category: r.category,
+    difficulty: r.difficulty,
+    estimatedMinutes: r.estimated_minutes,
+    description: r.description,
+    instructions: parseJson(r.instructions),
+    materials: parseJson(r.materials),
+    hints: parseJson(r.hints),
+    status: r.status,
+    note: r.note,
+    createdByEmail: r.created_by_email ?? null,
+    createdAt: Number(r.created_at),
+    decidedByEmail: r.decided_by_email ?? null,
+    decidedAt: r.decided_at == null ? null : Number(r.decided_at),
+  };
 }
+
+// Players only get the published content. Hint text is revealed one step at a time, and notes and
+// author emails never leave the admin side.
+function publicChallenge(v) {
+  return {
+    id: v.challengeId,
+    title: v.title,
+    location: v.location,
+    category: v.category,
+    difficulty: v.difficulty,
+    estimatedMinutes: v.estimatedMinutes,
+    description: v.description,
+    instructions: v.instructions,
+    materials: v.materials,
+    status: v.status,
+    hintCount: v.hints.length,
+  };
+}
+
+function toAttempt(r) {
+  return {
+    id: r.id,
+    challengeId: r.challenge_id,
+    versionId: r.version_id,
+    startedAt: Number(r.started_at),
+    stoppedAt: r.stopped_at == null ? null : Number(r.stopped_at),
+    durationMs: r.duration_ms == null ? null : Number(r.duration_ms),
+    rating: r.rating_enjoyment == null ? null : { enjoyment: r.rating_enjoyment, comment: r.rating_comment ?? '' },
+    hintsUsed: parseJson(r.hints_used),
+  };
+}
+
+const toUser = (r) => ({ id: r.id, email: r.email, role: r.role });
 
 // ---------- stats ----------
 
 const avg = (xs) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
 const round1 = (n) => (n == null ? null : Math.round(n * 10) / 10);
 
-function statsFor(challengeId) {
-  const all = db.attempts.filter((a) => a.challengeId === challengeId);
-  const done = all.filter((a) => a.durationMs != null);
+function summarize(attempts) {
+  const done = attempts.filter((a) => a.durationMs != null);
   const rated = done.filter((a) => a.rating != null);
   const seconds = done.map((a) => a.durationMs / 1000);
   return {
-    attempts: all.length,
+    attempts: attempts.length,
     completed: done.length,
     avgSeconds: round1(avg(seconds)),
     bestSeconds: seconds.length ? round1(Math.min(...seconds)) : null,
@@ -165,26 +220,132 @@ function statsFor(challengeId) {
   };
 }
 
-function allStats() {
-  return Object.fromEntries(db.challenges.map((c) => [c.id, statsFor(c.id)]));
+async function loadAttempts(where = '', params = []) {
+  const [rows] = await pool.query(`SELECT * FROM attempts ${where}`, params);
+  return rows.map(toAttempt);
 }
 
 // ---------- auth ----------
 
-function passwordOk(candidate) {
-  // Compare fixed-length hashes so timingSafeEqual never throws on length mismatch.
-  const h = (s) => crypto.createHash('sha256').update(String(s)).digest();
-  return crypto.timingSafeEqual(h(candidate), h(ADMIN_PASSWORD));
-}
+// Sessions are in memory: a restart logs everyone out. The user row is re-read on every request,
+// so role changes and deleted accounts take effect immediately.
+const sessions = new Map(); // token -> user id
 
 function tokenFromCookie(req) {
   const match = (req.headers.cookie || '').match(new RegExp(`(?:^|; )${COOKIE_NAME}=([0-9a-f]+)`));
   return match ? match[1] : null;
 }
 
-function requireAdmin(req) {
+async function currentUser(req) {
   const token = tokenFromCookie(req);
-  if (!token || !adminTokens.has(token)) throw new HttpError(401, 'Log in as a teacher first');
+  const userId = token && sessions.get(token);
+  if (!userId) return null;
+  const [rows] = await pool.query('SELECT id, email, role FROM users WHERE id = ?', [userId]);
+  if (!rows.length) {
+    sessions.delete(token);
+    return null;
+  }
+  return toUser(rows[0]);
+}
+
+async function requireUser(req, roles = ROLES) {
+  const user = await currentUser(req);
+  if (!user) throw new HttpError(401, 'Log in first');
+  if (!roles.includes(user.role)) throw new HttpError(403, 'Your account does not have this permission');
+  return user;
+}
+
+const isAdmin = (user) => user.role === 'admin';
+
+async function getChallengeMeta(id) {
+  const [rows] = await pool.query('SELECT id, author_id, current_version_id FROM challenges WHERE id = ?', [id]);
+  if (!rows.length) throw new HttpError(404, 'Challenge not found');
+  return { id: rows[0].id, authorId: rows[0].author_id, currentVersionId: rows[0].current_version_id };
+}
+
+const canEdit = (user, meta) => isAdmin(user) || meta.authorId === user.id;
+
+function startSession(res, status, userId, body) {
+  const token = crypto.randomBytes(32).toString('hex');
+  sessions.set(token, userId);
+  return sendJson(res, status, body, {
+    'Set-Cookie': `${COOKIE_NAME}=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200`,
+  });
+}
+
+async function existingUserId(value) {
+  const [rows] = await pool.query('SELECT id FROM users WHERE id = ?', [Number(value)]);
+  if (!rows.length) throw new HttpError(400, 'Author not found');
+  return rows[0].id;
+}
+
+// ---------- versions ----------
+
+async function inTransaction(fn) {
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    const result = await fn(conn);
+    await conn.commit();
+    return result;
+  } catch (err) {
+    await conn.rollback();
+    throw err;
+  } finally {
+    conn.release();
+  }
+}
+
+// Admin versions go live at once. Author versions wait as pending until an admin accepts them.
+async function insertVersion(conn, challengeId, v, user) {
+  const admin = isAdmin(user);
+  const [[{ n }]] = await conn.query(
+    'SELECT COALESCE(MAX(version), 0) + 1 AS n FROM challenge_versions WHERE challenge_id = ?', [challengeId]);
+  const now = Date.now();
+  const [result] = await conn.query(
+    `INSERT INTO challenge_versions (challenge_id, version, state, ${VERSION_FIELDS.join(', ')}, created_by, created_at, decided_by, decided_at)
+     VALUES (?, ?, ?, ${VERSION_FIELDS.map(() => '?').join(', ')}, ?, ?, ?, ?)`,
+    [
+      challengeId, n, admin ? 'accepted' : 'pending',
+      v.title, v.location, v.category, v.difficulty, v.estimatedMinutes, v.description,
+      JSON.stringify(v.instructions), JSON.stringify(v.materials), JSON.stringify(v.hints), v.status, v.note,
+      user.id, now, admin ? user.id : null, admin ? now : null,
+    ]);
+  if (admin) await conn.query('UPDATE challenges SET current_version_id = ? WHERE id = ?', [result.insertId, challengeId]);
+  return { versionId: result.insertId, version: n, state: admin ? 'accepted' : 'pending' };
+}
+
+// Published challenges: the current accepted version of each challenge, optionally filtered.
+async function loadPublished(where = '', params = []) {
+  const [rows] = await pool.query(`${VERSION_SELECT} JOIN challenges c ON c.current_version_id = v.id ${where} ORDER BY c.seq`, params);
+  return rows.map(toVersion);
+}
+
+async function getVersionById(id) {
+  const [rows] = await pool.query(`${VERSION_SELECT} WHERE v.id = ?`, [id]);
+  if (!rows.length) throw new HttpError(404, 'Challenge not found');
+  return toVersion(rows[0]);
+}
+
+// What the admin editor shows: every challenge the user may see, with its current and latest version.
+async function loadManagedChallenges(user) {
+  const [challengeRows] = isAdmin(user)
+    ? await pool.query(`${CHALLENGE_SELECT} ORDER BY c.seq`)
+    : await pool.query(`${CHALLENGE_SELECT} WHERE c.author_id = ? ORDER BY c.seq`, [user.id]);
+  const [versionRows] = await pool.query(VERSION_SELECT);
+  const versions = versionRows.map(toVersion);
+  return challengeRows.map((r) => {
+    const mine = versions.filter((v) => v.challengeId === r.id);
+    return {
+      id: r.id,
+      authorId: r.author_id,
+      authorEmail: r.author_email,
+      createdAt: Number(r.created_at),
+      current: mine.find((v) => v.versionId === r.current_version_id) ?? null,
+      latest: mine.reduce((a, b) => (!a || b.version > a.version ? b : a), null),
+      pendingCount: mine.filter((v) => v.state === 'pending').length,
+    };
+  });
 }
 
 // ---------- http helpers ----------
@@ -229,11 +390,15 @@ function serveFile(res, file) {
 
 function resolveApp(req, url) {
   const sub = (req.headers.host || '').split(':')[0].split('.')[0];
-  if (sub === 'admin') return 'admin';
   if (sub === 'live') return 'live';
-  if (url.pathname === '/admin' || url.pathname.startsWith('/admin/')) return 'admin';
   if (url.pathname === '/live' || url.pathname.startsWith('/live/')) return 'live';
-  return 'dashboard';
+  return 'app';
+}
+
+async function getAttempt(id) {
+  const [rows] = await pool.query('SELECT * FROM attempts WHERE id = ?', [id]);
+  if (!rows.length) throw new HttpError(404, 'Attempt not found');
+  return toAttempt(rows[0]);
 }
 
 // ---------- api ----------
@@ -246,131 +411,266 @@ async function handleApi(req, res, url) {
     return sendJson(res, 200, { liveUrl: LIVE_URL });
   }
 
+  // Player-facing: published content only
   if (method === 'GET' && p === '/api/challenges') {
-    return sendJson(res, 200, db.challenges.map(publicChallenge));
+    return sendJson(res, 200, (await loadPublished()).map(publicChallenge));
   }
 
-  // Teacher-only: full challenges including hint text
-  if (method === 'GET' && p === '/api/admin/challenges') {
-    requireAdmin(req);
-    return sendJson(res, 200, db.challenges);
-  }
+  // ----- auth -----
 
-  if (method === 'GET' && p === '/api/stats') {
-    return sendJson(res, 200, allStats());
-  }
-
-  // Teacher auth
   if (method === 'POST' && p === '/api/login') {
     const body = await readJson(req);
-    if (!passwordOk(body.password ?? '')) throw new HttpError(401, 'Wrong password');
-    const token = crypto.randomBytes(32).toString('hex');
-    adminTokens.add(token);
-    return sendJson(res, 200, { ok: true }, {
-      'Set-Cookie': `${COOKIE_NAME}=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200`,
-    });
+    const email = cleanStr(body.email, 190).toLowerCase();
+    const [rows] = await pool.query('SELECT id, password_hash FROM users WHERE email = ?', [email]);
+    if (!rows.length || !verifyPassword(String(body.password ?? ''), rows[0].password_hash)) {
+      throw new HttpError(401, 'Wrong email or password');
+    }
+    return startSession(res, 200, rows[0].id, { ok: true });
+  }
+
+  // Open self-registration: creates a regular user and logs them in.
+  if (method === 'POST' && p === '/api/register') {
+    const body = await readJson(req);
+    const email = cleanEmail(body.email);
+    const password = cleanPassword(body.password);
+    try {
+      const [result] = await pool.query('INSERT INTO users (email, password_hash, role, created_at) VALUES (?, ?, ?, ?)',
+        [email, hashPassword(password), 'user', Date.now()]);
+      return startSession(res, 201, result.insertId, { id: result.insertId, email, role: 'user' });
+    } catch (err) {
+      if (err.code === 'ER_DUP_ENTRY') throw new HttpError(409, 'That email already has an account');
+      throw err;
+    }
   }
 
   if (method === 'POST' && p === '/api/logout') {
     const token = tokenFromCookie(req);
-    if (token) adminTokens.delete(token);
+    if (token) sessions.delete(token);
     return sendJson(res, 200, { ok: true }, {
       'Set-Cookie': `${COOKIE_NAME}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0`,
     });
   }
 
   if (method === 'GET' && p === '/api/admin/session') {
-    const token = tokenFromCookie(req);
-    return sendJson(res, 200, { authed: Boolean(token && adminTokens.has(token)) });
+    const user = await currentUser(req);
+    return sendJson(res, 200, { authed: Boolean(user), user });
   }
 
-  // Teacher-only challenge editing
+  // ----- challenges the user can see (admin: all, user: authored) -----
+
+  if (method === 'GET' && p === '/api/admin/challenges') {
+    const user = await requireUser(req);
+    return sendJson(res, 200, await loadManagedChallenges(user));
+  }
+
+  if (method === 'GET' && p === '/api/stats') {
+    const user = await requireUser(req);
+    const [challengeRows] = await pool.query('SELECT id, author_id FROM challenges');
+    const visible = challengeRows.filter((c) => isAdmin(user) || c.author_id === user.id);
+    const attempts = await loadAttempts();
+    return sendJson(res, 200, Object.fromEntries(
+      visible.map((c) => [c.id, summarize(attempts.filter((a) => a.challengeId === c.id))])));
+  }
+
+  // ----- users (admins only) -----
+
+  if (method === 'GET' && p === '/api/admin/users') {
+    await requireUser(req, ['admin']);
+    const [rows] = await pool.query('SELECT id, email, role FROM users ORDER BY email');
+    return sendJson(res, 200, rows.map(toUser));
+  }
+
+  if (method === 'POST' && p === '/api/admin/users') {
+    await requireUser(req, ['admin']);
+    const body = await readJson(req);
+    const email = cleanEmail(body.email);
+    const role = cleanRole(body.role ?? 'user');
+    const password = cleanPassword(body.password);
+    try {
+      const [result] = await pool.query('INSERT INTO users (email, password_hash, role, created_at) VALUES (?, ?, ?, ?)',
+        [email, hashPassword(password), role, Date.now()]);
+      return sendJson(res, 201, { id: result.insertId, email, role });
+    } catch (err) {
+      if (err.code === 'ER_DUP_ENTRY') throw new HttpError(409, 'That email already has an account');
+      throw err;
+    }
+  }
+
+  const userMatch = p.match(/^\/api\/admin\/users\/(\d+)$/);
+  if (userMatch && (method === 'PUT' || method === 'DELETE')) {
+    const admin = await requireUser(req, ['admin']);
+    const id = Number(userMatch[1]);
+    // Admins manage other accounts here, so an admin cannot lock themselves out.
+    if (id === admin.id) throw new HttpError(409, 'You cannot change or delete your own account here');
+
+    if (method === 'DELETE') {
+      const [result] = await pool.query('DELETE FROM users WHERE id = ?', [id]);
+      if (!result.affectedRows) throw new HttpError(404, 'User not found');
+      return sendJson(res, 200, { ok: true });
+    }
+
+    const body = await readJson(req);
+    if (body.role !== undefined) {
+      await pool.query('UPDATE users SET role = ? WHERE id = ?', [cleanRole(body.role), id]);
+    }
+    if (body.password !== undefined) {
+      await pool.query('UPDATE users SET password_hash = ? WHERE id = ?', [hashPassword(cleanPassword(body.password)), id]);
+    }
+    const [rows] = await pool.query('SELECT id, email, role FROM users WHERE id = ?', [id]);
+    if (!rows.length) throw new HttpError(404, 'User not found');
+    return sendJson(res, 200, toUser(rows[0]));
+  }
+
+  // ----- challenges -----
+
+  // Any user creates a challenge; they become its author. Admins may name another author.
   if (method === 'POST' && p === '/api/challenges') {
-    requireAdmin(req);
-    const challenge = cleanChallenge(await readJson(req), crypto.randomUUID().slice(0, 8));
-    db.challenges.push(challenge);
-    writeDb(db);
-    return sendJson(res, 201, challenge);
+    const user = await requireUser(req);
+    const body = await readJson(req);
+    const v = cleanVersion(body);
+    if (!isAdmin(user) && !v.note) throw new HttpError(400, 'Add a note describing the challenge and what you expect players to experience');
+    const authorId = isAdmin(user) && body.authorId != null && body.authorId !== ''
+      ? await existingUserId(body.authorId)
+      : user.id;
+    const id = crypto.randomUUID().slice(0, 8);
+    const result = await inTransaction(async (conn) => {
+      await conn.query('INSERT INTO challenges (id, author_id, created_at) VALUES (?, ?, ?)', [id, authorId, Date.now()]);
+      return insertVersion(conn, id, v, user);
+    });
+    return sendJson(res, 201, { id, ...result });
   }
 
   const challengeMatch = p.match(/^\/api\/challenges\/([\w-]+)$/);
   if (challengeMatch) {
     const id = challengeMatch[1];
-    const index = db.challenges.findIndex((c) => c.id === id);
 
     if (method === 'GET') {
-      if (index === -1) throw new HttpError(404, 'Challenge not found');
-      return sendJson(res, 200, publicChallenge(db.challenges[index]));
+      const [published] = await loadPublished('WHERE c.id = ?', [id]);
+      if (!published) throw new HttpError(404, 'Challenge not found');
+      return sendJson(res, 200, publicChallenge(published));
     }
 
-    requireAdmin(req);
-    if (index === -1) throw new HttpError(404, 'Challenge not found');
-
-    if (method === 'PUT') {
-      const challenge = cleanChallenge(await readJson(req), id);
-      db.challenges[index] = challenge;
-      writeDb(db);
-      return sendJson(res, 200, challenge);
-    }
+    const user = await requireUser(req);
+    const meta = await getChallengeMeta(id);
+    if (!canEdit(user, meta)) throw new HttpError(403, 'Only the author or an admin can change this challenge');
 
     if (method === 'DELETE') {
-      db.challenges.splice(index, 1);
-      writeDb(db);
+      await pool.query('DELETE FROM challenges WHERE id = ?', [id]);
       return sendJson(res, 200, { ok: true });
     }
   }
 
-  // Player flow: start -> stop -> rate
+  // Admin only: who the author is. Authors can't hand their challenge to someone else.
+  const authorMatch = p.match(/^\/api\/challenges\/([\w-]+)\/author$/);
+  if (method === 'PUT' && authorMatch) {
+    await requireUser(req, ['admin']);
+    const id = authorMatch[1];
+    const body = await readJson(req);
+    const authorId = body.authorId == null || body.authorId === '' ? null : await existingUserId(body.authorId);
+    await getChallengeMeta(id);
+    await pool.query('UPDATE challenges SET author_id = ? WHERE id = ?', [authorId, id]);
+    return sendJson(res, 200, { ok: true });
+  }
+
+  // Version history with per-version metrics, newest first. Admin and author only.
+  const versionsMatch = p.match(/^\/api\/challenges\/([\w-]+)\/versions$/);
+  if (versionsMatch) {
+    const id = versionsMatch[1];
+    const user = await requireUser(req);
+    const meta = await getChallengeMeta(id);
+    if (!canEdit(user, meta)) throw new HttpError(403, 'Only the author or an admin can see this challenge');
+
+    if (method === 'GET') {
+      const [rows] = await pool.query(`${VERSION_SELECT} WHERE v.challenge_id = ? ORDER BY v.version DESC`, [id]);
+      const attempts = await loadAttempts('WHERE challenge_id = ?', [id]);
+      return sendJson(res, 200, rows.map((r) => ({
+        ...toVersion(r),
+        stats: summarize(attempts.filter((a) => a.versionId === r.id)),
+      })));
+    }
+
+    if (method === 'POST') {
+      const body = await readJson(req);
+      const v = cleanVersion(body);
+      if (!isAdmin(user) && !v.note) throw new HttpError(400, 'Add a note describing what you changed and how you expect the metrics to change');
+      const result = await inTransaction((conn) => insertVersion(conn, id, v, user));
+      return sendJson(res, 201, result);
+    }
+  }
+
+  // Admin decides a pending version.
+  const decideMatch = p.match(/^\/api\/challenges\/([\w-]+)\/versions\/(\d+)\/(accept|reject)$/);
+  if (method === 'POST' && decideMatch) {
+    const admin = await requireUser(req, ['admin']);
+    const [, id, n, action] = decideMatch;
+    await getChallengeMeta(id);
+    await inTransaction(async (conn) => {
+      const [rows] = await conn.query('SELECT id, state FROM challenge_versions WHERE challenge_id = ? AND version = ? FOR UPDATE',
+        [id, Number(n)]);
+      if (!rows.length) throw new HttpError(404, 'Version not found');
+      if (rows[0].state !== 'pending') throw new HttpError(409, 'Only pending versions can be accepted or rejected');
+      const now = Date.now();
+      if (action === 'accept') {
+        await conn.query("UPDATE challenge_versions SET state = 'accepted', decided_by = ?, decided_at = ? WHERE id = ?",
+          [admin.id, now, rows[0].id]);
+        await conn.query('UPDATE challenges SET current_version_id = ? WHERE id = ?', [rows[0].id, id]);
+      } else {
+        await conn.query("UPDATE challenge_versions SET state = 'rejected', decided_by = ?, decided_at = ? WHERE id = ?",
+          [admin.id, now, rows[0].id]);
+      }
+    });
+    return sendJson(res, 200, { ok: true });
+  }
+
+  // ----- player flow: start -> hints -> stop -> rate -----
+
   if (method === 'POST' && p === '/api/attempts') {
     const body = await readJson(req);
-    if (!db.challenges.some((c) => c.id === body.challengeId)) {
-      throw new HttpError(404, 'Challenge not found');
-    }
+    const [rows] = await pool.query('SELECT current_version_id FROM challenges WHERE id = ?', [String(body.challengeId ?? '')]);
+    if (!rows.length || rows[0].current_version_id == null) throw new HttpError(404, 'Challenge not found');
     const attempt = {
       id: crypto.randomUUID(),
       challengeId: body.challengeId,
+      versionId: rows[0].current_version_id,
       startedAt: Date.now(),
-      stoppedAt: null,
-      durationMs: null,
-      rating: null,
-      hintsUsed: [],
     };
-    db.attempts.push(attempt);
-    writeDb(db);
+    await pool.query('INSERT INTO attempts (id, challenge_id, version_id, started_at, hints_used) VALUES (?, ?, ?, ?, ?)',
+      [attempt.id, attempt.challengeId, attempt.versionId, attempt.startedAt, '[]']);
     return sendJson(res, 201, { id: attempt.id, startedAt: attempt.startedAt });
   }
 
   const attemptMatch = p.match(/^\/api\/attempts\/([\w-]+)\/(stop|rating|hints)$/);
   if (method === 'POST' && attemptMatch) {
     const [, id, action] = attemptMatch;
-    const attempt = db.attempts.find((a) => a.id === id);
-    if (!attempt) throw new HttpError(404, 'Attempt not found');
+    const attempt = await getAttempt(id);
 
     if (action === 'stop') {
       if (attempt.stoppedAt == null) {
-        attempt.stoppedAt = Date.now();
-        attempt.durationMs = attempt.stoppedAt - attempt.startedAt;
-        writeDb(db);
+        const now = Date.now();
+        // Conditional update: a second stop request must not overwrite the first.
+        await pool.query('UPDATE attempts SET stopped_at = ?, duration_ms = ? - started_at WHERE id = ? AND stopped_at IS NULL',
+          [now, now, id]);
       }
-      return sendJson(res, 200, { durationMs: attempt.durationMs });
+      const stopped = await getAttempt(id);
+      return sendJson(res, 200, { durationMs: stopped.durationMs });
     }
 
     if (action === 'hints') {
       if (attempt.stoppedAt != null) throw new HttpError(409, 'Run already stopped');
-      const challenge = db.challenges.find((c) => c.id === attempt.challengeId);
-      if (!challenge) throw new HttpError(404, 'Challenge not found');
+      // A run keeps the version it started with, even if an admin publishes a new one mid-run.
+      const version = await getVersionById(attempt.versionId);
       const body = await readJson(req);
       const level = clampInt(body.level, 1, 99, NaN);
       if (!Number.isFinite(level)) throw new HttpError(400, 'Hint level required');
       const used = attempt.hintsUsed;
       // Hints are taken in order. Re-requesting an already revealed hint just returns it again.
       if (level > used.length + 1) throw new HttpError(409, 'Take earlier hints first');
-      if (level > challenge.hints.length) throw new HttpError(404, 'No such hint');
+      if (level > version.hints.length) throw new HttpError(404, 'No such hint');
       if (level === used.length + 1) {
         used.push({ level, atMs: Date.now() - attempt.startedAt });
-        writeDb(db);
+        await pool.query('UPDATE attempts SET hints_used = ? WHERE id = ?', [JSON.stringify(used), id]);
       }
-      return sendJson(res, 200, { level, text: challenge.hints[level - 1], hintsUsed: used.length });
+      return sendJson(res, 200, { level, text: version.hints[level - 1], hintsUsed: used.length });
     }
 
     // action === 'rating'
@@ -379,8 +679,8 @@ async function handleApi(req, res, url) {
     const body = await readJson(req);
     const enjoyment = clampInt(body.enjoyment, 1, 5, NaN);
     if (!Number.isFinite(enjoyment)) throw new HttpError(400, 'Enjoyment must be 1-5');
-    attempt.rating = { enjoyment, comment: cleanStr(body.comment, 500) };
-    writeDb(db);
+    await pool.query('UPDATE attempts SET rating_enjoyment = ?, rating_comment = ? WHERE id = ? AND rating_enjoyment IS NULL',
+      [enjoyment, cleanStr(body.comment, 500), id]);
     return sendJson(res, 200, { ok: true });
   }
 
@@ -412,7 +712,14 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, () => {
-  console.log(`EscapeAI listening on http://localhost:${PORT}`);
-  console.log(`  dashboard: /      admin: /admin (or admin.<domain>)      live: /live?c=<id> (or live.<domain>)`);
-});
+checkDb()
+  .then(() => {
+    server.listen(PORT, () => {
+      console.log(`EscapeAI listening on http://localhost:${PORT}`);
+      console.log(`  app: /      live: /live?c=<id> (or live.<domain>)`);
+    });
+  })
+  .catch((err) => {
+    console.error('Database setup failed:', err.message);
+    process.exit(1);
+  });

@@ -1,0 +1,22 @@
+{
+  "name": "escaperoom-queststester",
+  "version": "1.0.0",
+  "description": "Node.js, no dependencies. Storage is a single `data.json` file next to `server.js`.",
+  "main": "server.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/w4dez/EscapeRoom-QuestsTester.git"
+  },
+  "keywords": [],
+  "type": "commonjs",
+  "bugs": {
+    "url": "https://github.com/w4dez/EscapeRoom-QuestsTester/issues"
+  },
+  "homepage": "https://github.com/w4dez/EscapeRoom-QuestsTester#readme",
+  "dependencies": {
+    "mysql2": "^3.24.6"
+  }
+}
