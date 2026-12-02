@@ -72,8 +72,8 @@ CREATE TABLE IF NOT EXISTS attempts (
 -- ---------- admin accounts (password: admin) ----------
 
 INSERT IGNORE INTO users (id, email, password_hash, role, created_at) VALUES
-  (1, 'jane.wirz@online.gibz.ch', 'scrypt$ffa10ad71004783e0309b234b8a7f84c$95182d0b1330dd7db9f2fbab824af4b9aa1837e125f7ce91f1a3f7b594b51c8f172637a39bd765c8c061c9a2111142ebec967905dfd3379e5b6a34cda8ed8dff', 'admin', 1795770899273),
-  (2, 'paul.sturm@online.gibz.ch', 'scrypt$03f15acfd8d52ac26a0e42db62725e36$8b9b9a29088e57c3563646f5c64a5583da8bb0acde1f6aa7346225010306b42b3fdcb3cadc2487895e0bb6c5863b10d14475ffb5aa214e7ad083dcfd1c56f7a8', 'admin', 1795770899318),
+  (1, 'jwirz@online.gibz.ch', 'scrypt$ffa10ad71004783e0309b234b8a7f84c$95182d0b1330dd7db9f2fbab824af4b9aa1837e125f7ce91f1a3f7b594b51c8f172637a39bd765c8c061c9a2111142ebec967905dfd3379e5b6a34cda8ed8dff', 'admin', 1795770899273),
+  (2, 'psturm@online.gibz.ch', 'scrypt$03f15acfd8d52ac26a0e42db62725e36$8b9b9a29088e57c3563646f5c64a5583da8bb0acde1f6aa7346225010306b42b3fdcb3cadc2487895e0bb6c5863b10d14475ffb5aa214e7ad083dcfd1c56f7a8', 'admin', 1795770899318),
   (3, 'hsmorodskyi@online.gibz.ch', 'scrypt$982d54d6786e38bddcb47ccb583b4652$5cec52a3c4a27cd2dce153b7ad99199530d68230e73596ab751785f26058a1f8c6f330746f339abd34bd10e1716afd6a83096cfe668efd602e8718862e8eb720', 'admin', 1795770899383);
 
 -- ---------- sample challenges (published version 1 each) ----------
