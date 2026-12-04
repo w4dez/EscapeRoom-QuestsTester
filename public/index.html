@@ -86,10 +86,10 @@
 
             <div class="row">
               <label>Location
-                <input id="location" maxlength="120" placeholder="Room 204">
+                <input id="location" maxlength="120" placeholder="Fahrgastraum">
               </label>
-              <label>Subject
-                <input id="category" maxlength="60" placeholder="Chemistry">
+              <label>Kennung (e.g. M-02)
+                <input id="category" maxlength="60" placeholder="M-02">
               </label>
             </div>
 
@@ -101,29 +101,14 @@
                   <option value="3">3 · Hard</option>
                 </select>
               </label>
-              <label>Estimated minutes
-                <input id="estimatedMinutes" type="number" min="1" max="240" value="10">
-              </label>
             </div>
 
-            <label>Description (shown to players first)
-              <textarea id="description" maxlength="2000"></textarea>
-            </label>
-
-            <label>Steps / questions (one per line)
-              <textarea id="instructions" rows="5"></textarea>
-            </label>
-
-            <label>Materials (one per line)
-              <textarea id="materials" rows="3"></textarea>
-            </label>
-
-            <label>Hints, in order (one per line: 1 = vague nudge, 2 = more help, 3 = nearly the answer)
+            <label>Hints for players, in order, in German (one per line: 1 = vague nudge, 2 = more help, 3 = nearly the answer)
               <textarea id="hints" rows="3"></textarea>
             </label>
 
             <label>Note: what changed, and how you expect the metrics to change
-              <textarea id="note" rows="3" maxlength="2000" placeholder="e.g. Test users took 20 min. Hint 1 now names the poster, so I expect ~8 min."></textarea>
+              <textarea id="note" rows="3" maxlength="2000" placeholder="e.g. Hint 2 now names the table. I expect fewer hints and less time."></textarea>
             </label>
 
             <div class="row">
@@ -140,7 +125,7 @@
             <table>
               <thead>
                 <tr>
-                  <th>v</th><th>State</th><th>Note</th><th>By</th><th>Attempts</th><th>Avg time</th><th>Avg hints</th><th>Enjoyment</th><th></th>
+                  <th>v</th><th>State</th><th>Note</th><th>By</th><th>Attempts</th><th>Avg time</th><th>Avg hints</th><th>Enjoyment</th><th>Clarity</th><th>Felt difficulty (easy / ok / hard)</th><th>Keep</th><th></th>
                 </tr>
               </thead>
               <tbody id="versionRows"></tbody>

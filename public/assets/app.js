@@ -112,10 +112,6 @@ function fillForm(v, authorId) {
   $('location').value = v?.location ?? '';
   $('category').value = v?.category ?? '';
   $('difficulty').value = String(v?.difficulty ?? 2);
-  $('estimatedMinutes').value = v?.estimatedMinutes ?? 10;
-  $('description').value = v?.description ?? '';
-  $('instructions').value = (v?.instructions ?? []).join('\n');
-  $('materials').value = (v?.materials ?? []).join('\n');
   $('hints').value = (v?.hints ?? []).join('\n');
   $('note').value = '';
   $('saveBtn').textContent = isAdmin() ? 'Save and publish' : 'Submit for review';
@@ -131,10 +127,6 @@ function readForm() {
     location: $('location').value,
     category: $('category').value,
     difficulty: $('difficulty').value,
-    estimatedMinutes: $('estimatedMinutes').value,
-    description: $('description').value,
-    instructions: lines($('instructions').value),
-    materials: lines($('materials').value),
     hints: lines($('hints').value),
     note: $('note').value,
   };
@@ -184,6 +176,9 @@ async function loadVersions(challengeId) {
       fmtSeconds(v.stats.avgSeconds),
       fmtStat(v.stats.avgHints),
       v.stats.avgEnjoyment == null ? '–' : `${v.stats.avgEnjoyment} (${v.stats.ratings})`,
+      fmtStat(v.stats.avgClarity),
+      v.stats.ratings ? `${v.stats.feltDifficulty.tooEasy} / ${v.stats.feltDifficulty.justRight} / ${v.stats.feltDifficulty.tooHard}` : '–',
+      v.stats.keepPercent == null ? '–' : `${v.stats.keepPercent} %`,
     ];
     for (const text of cells) {
       const td = document.createElement('td');

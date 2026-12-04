@@ -9,12 +9,12 @@ npm install
 DATABASE_URL='mysql://user:password@127.0.0.1:3306/EscapeAI' PORT=3000 node server.js
 ```
 
-Create the database with the seed script `escapeai-seed.sql`: it creates `EscapeAI` with the schema, the three admin accounts (password `admin`) and the two sample challenges. At startup the server checks that the tables exist, and warns if there are no accounts.
+Create the database with the seed script `escapeai-seed.sql`: it creates `EscapeAI` with the schema, the three admin accounts (password `admin`) and the 14 test challenges from the Projektbeschreibungen Technik (`p02` … `p20`, one per selectable project; P04 is split into `p04a` and `p04b`). At startup the server checks that the tables exist, and warns if there are no accounts.
 
 Local testing:
 
 - App (login first): http://localhost:3000/
-- Challenges will live at: http://l calhost:3000/live?c=<challenge name>
+- Challenges live at: http://localhost:3000/live?c=<challenge id>, e.g. `?c=p09`
 
 ## Accounts and roles
 
@@ -27,19 +27,33 @@ Local testing:
 
 ## Challenges and versions
 
-- Every challenge has an author and an ordered list of versions. Each version stores the full content, a status (`idea`, `in_progress`, `ready_for_testing`, `official`), and a note.
+- Every challenge has an author and an ordered list of versions. Each version stores a title, location (Raum), Kennung (e.g. `M-02`), difficulty (1–3), hints in order, a status (`idea`, `in_progress`, `ready_for_testing`, `official`), and a note. Descriptions, steps and materials are not stored: the players only get the title, the stopwatch, the hints and the feedback questions.
 - The note says what changed and how the author expects the metrics to change. Authors must write one. Admins may leave it empty.
 - Only the current accepted version is published to players. A run keeps the version it started with.
-- Attempts record the version they used, so the version table shows per-version stats (attempts, time, hints, enjoyment). That is how you check whether a change had the effect you expected.
+- Attempts record the version they used, so the version table shows per-version stats (attempts, time, hints, enjoyment, clarity, felt difficulty, keep share). That is how you decide which challenges stay and what to change.
 - Rejected and pending versions are never shown to players.
+
+## Player feedback
+
+After STOPP, players answer five questions (German, on the phone):
+
+| Field        | Question                                    | Values                          |
+| ------------ | ------------------------------------------- | ------------------------------- |
+| `enjoyment`  | Wie viel Spass hat es gemacht?              | 1–5                             |
+| `clarity`    | War klar, was zu tun ist?                   | 1–5                             |
+| `difficulty` | Wie schwer war es?                          | `too_easy`, `just_right`, `too_hard` |
+| `keep`       | Soll diese Aufgabe in die finale Version?   | `true`, `false`                 |
+| `comment`    | Anmerkung (optional)                        | text, max. 500 characters       |
+
+The version table shows the averages, the difficulty votes and the share of "keep" votes.
 
 ## API
 
 | Method     | Path                                     | Notes                                                                             |
 | ---------- | ---------------------------------------- | --------------------------------------------------------------------------------- |
 | GET        | `/api/config`                            | public                                                                            |
-| GET        | `/api/challenges`                        | public, published content only, no hints                                          |
-| GET        | `/api/challenges/:id`                    | public, published content only, no hints                                          |
+| GET        | `/api/challenges`                        | public, title and hint count only                                                 |
+| GET        | `/api/challenges/:id`                    | public, title and hint count only                                                 |
 | POST       | `/api/login`                             | `{email, password}`, sets an HttpOnly cookie                                      |
 | POST       | `/api/register`                          | `{email, password}`, creates a regular user and logs in                           |
 | POST       | `/api/logout`                            |                                                                                   |
@@ -58,7 +72,16 @@ Local testing:
 | POST       | `/api/attempts`                          | `{challengeId}`, starts the timer on the published version                        |
 | POST       | `/api/attempts/:id/stop`                 | server computes duration                                                          |
 | POST       | `/api/attempts/:id/hints`                | `{level}`, hints in order                                                         |
-| POST       | `/api/attempts/:id/rating`               | `{enjoyment: 1-5, comment}` after stop, once only                                 |
+| POST       | `/api/attempts/:id/rating`               | `{enjoyment, clarity, difficulty, keep, comment?}` after stop, once only          |
+
+## Upgrading an existing database
+
+The schema changed for the test phase. On a database created from the earlier seed:
+
+1. Back up the database.
+2. Run `escapeai-migration-testphase.sql`. It drops `description`, `instructions`, `materials` and `estimated_minutes` from `challenge_versions`, so that text is gone from the database. It adds the new feedback columns to `attempts`. Earlier ratings keep their enjoyment and comment.
+3. Run `escapeai-seed.sql` again to add the 14 test challenges (existing rows are left alone).
+4. Delete the old sample challenges (`c-lab-drawer`, `c-caesar`) in the editor, if they are still there.
 
 ## Prototype limits
 

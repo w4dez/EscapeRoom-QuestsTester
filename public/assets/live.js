@@ -1,16 +1,17 @@
 'use strict';
 
-// Player flow: intro -> GO (start) -> running stopwatch -> STOP (stop) -> rate -> done.
+// Player flow: start (LOS) -> running stopwatch with hints -> STOPP -> feedback -> done.
 // The in-progress run is kept in localStorage so a refresh or accidental lock doesn't lose the timer.
 
 const $ = (id) => document.getElementById(id);
 const RUN_KEY = 'escapeai-run';
 const SECTIONS = ['pick', 'intro', 'running', 'rate', 'done'];
+const RATING_FIELDS = ['enjoyment', 'clarity', 'difficulty', 'keep'];
 
 let challenges = [];
 let challenge = null;
-let run = null; // { id, challengeId, clientStart, stage: 'running' | 'rate', elapsedMs }
-let selectedRating = null;
+let run = null; // { id, challengeId, clientStart, stage: 'running' | 'rate', elapsedMs, hints: [{ level, text }] }
+let answers = {}; // feedback answers so far, keyed by RATING_FIELDS
 let tick = null;
 
 function show(name) {
@@ -40,14 +41,6 @@ function loadRun() {
   }
 }
 
-function listItems(ul, items) {
-  ul.replaceChildren(...items.map((text) => {
-    const li = document.createElement('li');
-    li.textContent = text;
-    return li;
-  }));
-}
-
 // ----- views -----
 
 function showPick() {
@@ -61,16 +54,12 @@ function showPick() {
     a.textContent = c.title;
     box.append(a);
   }
-  if (!challenges.length) box.textContent = 'No challenges available yet.';
+  if (!challenges.length) box.textContent = 'Noch keine Aufgaben verfügbar.';
   show('pick');
 }
 
 function showIntro() {
-  $('introMeta').textContent = [`Difficulty ${['', 'easy', 'medium', 'hard'][challenge.difficulty]}`, `about ${challenge.estimatedMinutes} min`, challenge.category].filter(Boolean).join(' · ');
   $('introTitle').textContent = challenge.title;
-  $('introLocation').textContent = challenge.location || '';
-  $('introDescription').textContent = challenge.description || '';
-  listItems($('introMaterials'), challenge.materials);
   $('introError').textContent = '';
   $('goBtn').disabled = false;
   show('intro');
@@ -78,9 +67,6 @@ function showIntro() {
 
 function showRunning() {
   $('runTitle').textContent = challenge.title;
-  listItems($('runSteps'), challenge.instructions);
-  listItems($('runMaterials'), challenge.materials);
-  $('runMaterialsBox').classList.toggle('hidden', !challenge.materials.length);
   renderHints();
   $('stopBtn').disabled = false;
   show('running');
@@ -102,12 +88,16 @@ function stopClock() {
 function renderHints() {
   const total = challenge.hintCount;
   const used = run.hints;
-  listItems($('runHints'), used.map((h) => h.text));
+  $('runHints').replaceChildren(...used.map((h) => {
+    const li = document.createElement('li');
+    li.textContent = h.text;
+    return li;
+  }));
   const allUsed = used.length >= total;
   $('hintBtn').classList.toggle('hidden', total === 0);
   $('hintBtn').disabled = allUsed;
-  $('hintBtn').textContent = allUsed ? 'No more hints' : 'Need a hint?';
-  $('hintInfo').textContent = `${used.length} of ${total} hints used`;
+  $('hintBtn').textContent = allUsed ? 'Keine Hinweise mehr' : 'Hinweis anfordern';
+  $('hintInfo').textContent = `${used.length} von ${total} Hinweisen verwendet`;
 }
 
 // Hints unlock one at a time, in order. The server records each reveal on the run.
@@ -118,20 +108,24 @@ async function takeHint() {
     run.hints.push({ level: hint.level, text: hint.text });
     saveRun();
   } catch (err) {
-    alert(`Could not get hint: ${err.message}`);
+    alert(`Hinweis konnte nicht geladen werden: ${err.message}`);
   }
   renderHints();
 }
 
 function showRate() {
   stopClock();
-  selectedRating = null;
-  document.querySelectorAll('#rateGrid button').forEach((b) => b.classList.remove('selected'));
-  $('submitRating').disabled = true;
+  answers = {};
+  document.querySelectorAll('#rateForm .rate-grid button').forEach((b) => b.classList.remove('selected'));
   $('comment').value = '';
   $('rateError').textContent = '';
   $('rateTime').textContent = fmt(run.elapsedMs);
+  updateSubmit();
   show('rate');
+}
+
+function updateSubmit() {
+  $('submitRating').disabled = !RATING_FIELDS.every((f) => answers[f] !== undefined);
 }
 
 // ----- actions -----
@@ -143,7 +137,7 @@ async function post(path, body) {
     body: body ? JSON.stringify(body) : undefined,
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+  if (!res.ok) throw new Error(data.error || `Anfrage fehlgeschlagen (${res.status})`);
   return data;
 }
 
@@ -155,7 +149,7 @@ async function go() {
     saveRun();
     showRunning();
   } catch (err) {
-    $('introError').textContent = `Could not start: ${err.message}`;
+    $('introError').textContent = `Start fehlgeschlagen: ${err.message}`;
     $('goBtn').disabled = false;
   }
 }
@@ -170,24 +164,23 @@ async function stop() {
     saveRun();
     showRate();
   } catch (err) {
-    // Timer keeps running; pressing STOP again retries.
+    // Timer keeps running; pressing STOPP again retries.
     $('stopBtn').disabled = false;
-    alert(`Could not stop the timer (${err.message}). Press STOP again.`);
+    alert(`Die Zeit konnte nicht gestoppt werden (${err.message}). Bitte nochmals auf STOPP drücken.`);
   }
 }
 
-async function submitRating() {
+async function submitRating(e) {
+  e.preventDefault();
+  if (!RATING_FIELDS.every((f) => answers[f] !== undefined)) return;
   $('submitRating').disabled = true;
   try {
-    await post(`/api/attempts/${run.id}/rating`, {
-      enjoyment: selectedRating,
-      comment: $('comment').value,
-    });
+    await post(`/api/attempts/${run.id}/rating`, { ...answers, comment: $('comment').value });
   } catch (err) {
     // 409 "Already rated" means an earlier submit went through; treat as success.
-    if (!/Already rated/.test(err.message)) {
-      $('rateError').textContent = `Could not save: ${err.message}`;
-      $('submitRating').disabled = false;
+    if (!/Already rated|Bereits bewertet/.test(err.message)) {
+      $('rateError').textContent = `Speichern fehlgeschlagen: ${err.message}`;
+      updateSubmit();
       return;
     }
   }
@@ -201,13 +194,21 @@ async function submitRating() {
 $('goBtn').addEventListener('click', go);
 $('stopBtn').addEventListener('click', stop);
 $('hintBtn').addEventListener('click', takeHint);
-$('submitRating').addEventListener('click', submitRating);
+$('rateForm').addEventListener('submit', submitRating);
 
-document.querySelectorAll('#rateGrid button').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    selectedRating = Number(btn.dataset.value);
-    document.querySelectorAll('#rateGrid button').forEach((b) => b.classList.toggle('selected', b === btn));
-    $('submitRating').disabled = false;
+// Each question is a group of buttons; a click stores its answer. Values come from data-value:
+// numbers for the scales, text for the choices, and "true" / "false" for the keep question.
+document.querySelectorAll('#rateForm .rate-grid').forEach((group) => {
+  group.querySelectorAll('button').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const field = group.dataset.field;
+      const raw = btn.dataset.value;
+      if (field === 'keep') answers[field] = raw === 'true';
+      else if (field === 'difficulty') answers[field] = raw;
+      else answers[field] = Number(raw);
+      group.querySelectorAll('button').forEach((b) => b.classList.toggle('selected', b === btn));
+      updateSubmit();
+    });
   });
 });
 
@@ -220,7 +221,7 @@ $('againBtn').addEventListener('click', () => {
 
 async function boot() {
   const res = await fetch('/api/challenges');
-  if (!res.ok) throw new Error(`server answered ${res.status} for /api/challenges`);
+  if (!res.ok) throw new Error(`Server antwortet ${res.status} für /api/challenges`);
   challenges = await res.json();
   const requestedId = new URLSearchParams(location.search).get('c');
 
@@ -243,6 +244,6 @@ async function boot() {
 }
 
 boot().catch((err) => {
-  $('pickList').textContent = `Could not load challenges: ${err.message}. Open this page from the EscapeAI server, not a static file server.`;
+  $('pickList').textContent = `Aufgaben konnten nicht geladen werden: ${err.message}. Bitte diese Seite über den EscapeAI-Server öffnen, nicht über eine statische Datei.`;
   show('pick');
 });

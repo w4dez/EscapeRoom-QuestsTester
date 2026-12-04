@@ -18,6 +18,7 @@ const PUBLIC_DIR = path.join(__dirname, 'public');
 const COOKIE_NAME = 'ea_admin';
 const ROLES = ['admin', 'user'];
 const STATUSES = ['idea', 'in_progress', 'ready_for_testing', 'official'];
+const FELT_DIFFICULTIES = ['too_easy', 'just_right', 'too_hard'];
 // admin: edits everything directly, accepts or rejects versions, manages users and authors.
 // user: creates and edits challenges they author. Their edits become pending versions until an admin accepts them.
 
@@ -118,10 +119,6 @@ function cleanVersion(input) {
     location: cleanStr(input.location, 120),
     category: cleanStr(input.category, 60),
     difficulty: clampInt(input.difficulty, 1, 3, 2),
-    estimatedMinutes: clampInt(input.estimatedMinutes, 1, 240, 10),
-    description: cleanStr(input.description, 2000),
-    instructions: cleanList(input.instructions),
-    materials: cleanList(input.materials),
     hints: cleanList(input.hints),
     status: cleanStatus(input.status),
     note: cleanStr(input.note, 2000),
@@ -132,8 +129,7 @@ function cleanVersion(input) {
 
 const parseJson = (v) => (typeof v === 'string' ? JSON.parse(v) : v);
 
-const VERSION_FIELDS = ['title', 'location', 'category', 'difficulty', 'estimated_minutes', 'description',
-  'instructions', 'materials', 'hints', 'status', 'note'];
+const VERSION_FIELDS = ['title', 'location', 'category', 'difficulty', 'hints', 'status', 'note'];
 
 const VERSION_SELECT = `SELECT v.*, cb.email AS created_by_email, dd.email AS decided_by_email
   FROM challenge_versions v
@@ -153,10 +149,6 @@ function toVersion(r) {
     location: r.location,
     category: r.category,
     difficulty: r.difficulty,
-    estimatedMinutes: r.estimated_minutes,
-    description: r.description,
-    instructions: parseJson(r.instructions),
-    materials: parseJson(r.materials),
     hints: parseJson(r.hints),
     status: r.status,
     note: r.note,
@@ -167,20 +159,12 @@ function toVersion(r) {
   };
 }
 
-// Players only get the published content. Hint text is revealed one step at a time, and notes and
-// author emails never leave the admin side.
+// Players only get the title and the number of hints. Hint texts come one at a time through the
+// hints endpoint. Notes and author emails never leave the admin side.
 function publicChallenge(v) {
   return {
     id: v.challengeId,
     title: v.title,
-    location: v.location,
-    category: v.category,
-    difficulty: v.difficulty,
-    estimatedMinutes: v.estimatedMinutes,
-    description: v.description,
-    instructions: v.instructions,
-    materials: v.materials,
-    status: v.status,
     hintCount: v.hints.length,
   };
 }
@@ -193,7 +177,13 @@ function toAttempt(r) {
     startedAt: Number(r.started_at),
     stoppedAt: r.stopped_at == null ? null : Number(r.stopped_at),
     durationMs: r.duration_ms == null ? null : Number(r.duration_ms),
-    rating: r.rating_enjoyment == null ? null : { enjoyment: r.rating_enjoyment, comment: r.rating_comment ?? '' },
+    rating: r.rating_enjoyment == null ? null : {
+      enjoyment: r.rating_enjoyment,
+      clarity: r.rating_clarity,
+      difficulty: r.rating_difficulty,
+      keep: r.rating_keep == null ? null : Boolean(r.rating_keep),
+      comment: r.rating_comment ?? '',
+    },
     hintsUsed: parseJson(r.hints_used),
   };
 }
@@ -204,10 +194,12 @@ const toUser = (r) => ({ id: r.id, email: r.email, role: r.role });
 
 const avg = (xs) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
 const round1 = (n) => (n == null ? null : Math.round(n * 10) / 10);
+const answered = (xs) => xs.filter((x) => x != null);
 
 function summarize(attempts) {
   const done = attempts.filter((a) => a.durationMs != null);
   const rated = done.filter((a) => a.rating != null);
+  const keepAnswers = rated.filter((a) => a.rating.keep != null);
   const seconds = done.map((a) => a.durationMs / 1000);
   return {
     attempts: attempts.length,
@@ -216,6 +208,13 @@ function summarize(attempts) {
     bestSeconds: seconds.length ? round1(Math.min(...seconds)) : null,
     avgHints: round1(avg(done.map((a) => (a.hintsUsed ?? []).length))),
     avgEnjoyment: round1(avg(rated.map((a) => a.rating.enjoyment))),
+    avgClarity: round1(avg(answered(rated.map((a) => a.rating.clarity)))),
+    keepPercent: keepAnswers.length ? Math.round((100 * keepAnswers.filter((a) => a.rating.keep).length) / keepAnswers.length) : null,
+    feltDifficulty: {
+      tooEasy: rated.filter((a) => a.rating.difficulty === 'too_easy').length,
+      justRight: rated.filter((a) => a.rating.difficulty === 'just_right').length,
+      tooHard: rated.filter((a) => a.rating.difficulty === 'too_hard').length,
+    },
     ratings: rated.length,
   };
 }
@@ -307,8 +306,7 @@ async function insertVersion(conn, challengeId, v, user) {
      VALUES (?, ?, ?, ${VERSION_FIELDS.map(() => '?').join(', ')}, ?, ?, ?, ?)`,
     [
       challengeId, n, admin ? 'accepted' : 'pending',
-      v.title, v.location, v.category, v.difficulty, v.estimatedMinutes, v.description,
-      JSON.stringify(v.instructions), JSON.stringify(v.materials), JSON.stringify(v.hints), v.status, v.note,
+      v.title, v.location, v.category, v.difficulty, JSON.stringify(v.hints), v.status, v.note,
       user.id, now, admin ? user.id : null, admin ? now : null,
     ]);
   if (admin) await conn.query('UPDATE challenges SET current_version_id = ? WHERE id = ?', [result.insertId, challengeId]);
@@ -678,9 +676,13 @@ async function handleApi(req, res, url) {
     if (attempt.rating) throw new HttpError(409, 'Already rated');
     const body = await readJson(req);
     const enjoyment = clampInt(body.enjoyment, 1, 5, NaN);
-    if (!Number.isFinite(enjoyment)) throw new HttpError(400, 'Enjoyment must be 1-5');
-    await pool.query('UPDATE attempts SET rating_enjoyment = ?, rating_comment = ? WHERE id = ? AND rating_enjoyment IS NULL',
-      [enjoyment, cleanStr(body.comment, 500), id]);
+    const clarity = clampInt(body.clarity, 1, 5, NaN);
+    if (!Number.isFinite(enjoyment) || !Number.isFinite(clarity)) throw new HttpError(400, 'Enjoyment and clarity must be 1-5');
+    if (!FELT_DIFFICULTIES.includes(body.difficulty)) throw new HttpError(400, `Difficulty must be one of: ${FELT_DIFFICULTIES.join(', ')}`);
+    if (typeof body.keep !== 'boolean') throw new HttpError(400, 'Keep must be true or false');
+    await pool.query(`UPDATE attempts SET rating_enjoyment = ?, rating_clarity = ?, rating_difficulty = ?, rating_keep = ?, rating_comment = ?
+      WHERE id = ? AND rating_enjoyment IS NULL`,
+      [enjoyment, clarity, body.difficulty, body.keep, cleanStr(body.comment, 500), id]);
     return sendJson(res, 200, { ok: true });
   }
 

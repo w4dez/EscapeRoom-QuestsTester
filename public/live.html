@@ -1,74 +1,98 @@
 <!doctype html>
-<html lang="en">
+<html lang="de">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>EscapeAI · Challenge</title>
+  <title>EscapeAI · Aufgabe</title>
   <link rel="stylesheet" href="/assets/style.css">
 </head>
 <body class="player">
   <main>
     <!-- Shown when no valid ?c= is given: pick a challenge manually -->
     <section id="pick" class="hidden">
-      <h1>Pick a challenge</h1>
-      <p class="muted">Scan the QR code at the challenge, or choose it here.</p>
+      <h1>Aufgabe wählen</h1>
+      <p class="muted">QR-Code bei der Aufgabe scannen oder hier auswählen.</p>
       <div id="pickList"></div>
     </section>
 
-    <!-- Intro: description, materials, go button -->
+    <!-- Start: only the title and the start button -->
     <section id="intro" class="hidden">
-      <p class="muted" id="introMeta"></p>
       <h1 id="introTitle" class="title"></h1>
-      <p id="introLocation" class="muted"></p>
-      <p id="introDescription"></p>
-      <h2>Materials</h2>
-      <ul id="introMaterials" class="steps"></ul>
-      <button id="goBtn" class="big-btn go" style="margin-top: 1rem;">GO</button>
+      <button id="goBtn" class="big-btn go" style="margin-top: 1rem;">LOS</button>
       <p id="introError" class="error"></p>
     </section>
 
-    <!-- Running: stopwatch + steps + hints -->
+    <!-- Running: stopwatch, stop button, hints -->
     <section id="running" class="hidden">
       <p class="muted" id="runTitle"></p>
       <div id="clock" class="clock">00:00.0</div>
-      <button id="stopBtn" class="big-btn stop" style="margin-bottom: 1.25rem;">STOP</button>
-      <h2>Steps</h2>
-      <ol id="runSteps" class="steps"></ol>
-      <details id="runMaterialsBox">
-        <summary>Materials</summary>
-        <ul id="runMaterials" class="steps"></ul>
-      </details>
-      <div class="card" style="margin-top: 1rem;">
-        <button id="hintBtn" type="button" class="big-btn">Need a hint?</button>
+      <button id="stopBtn" class="big-btn stop" style="margin-bottom: 1.25rem;">STOPP</button>
+      <div class="card">
+        <button id="hintBtn" type="button" class="big-btn">Hinweis anfordern</button>
         <p id="hintInfo" class="muted" style="margin: 0.6rem 0;"></p>
         <ol id="runHints" class="steps"></ol>
       </div>
     </section>
 
-    <!-- Rate -->
+    <!-- Feedback at the end -->
     <section id="rate" class="hidden">
-      <p class="muted">Time: <b id="rateTime"></b></p>
-      <h1>How much did you enjoy it?</h1>
-      <div class="rate-grid" id="rateGrid">
-        <button type="button" data-value="1">1</button>
-        <button type="button" data-value="2">2</button>
-        <button type="button" data-value="3">3</button>
-        <button type="button" data-value="4">4</button>
-        <button type="button" data-value="5">5</button>
-      </div>
-      <div class="rate-labels"><span>Not fun</span><span>Loved it</span></div>
-      <label>Anything to add? (optional)
-        <textarea id="comment" maxlength="500" rows="3"></textarea>
-      </label>
-      <button id="submitRating" class="big-btn primary" disabled>Submit</button>
-      <p id="rateError" class="error"></p>
+      <p class="muted">Zeit: <b id="rateTime"></b></p>
+      <h1>Rückmeldung</h1>
+      <form id="rateForm">
+        <fieldset>
+          <legend>Wie viel Spass hat es gemacht?</legend>
+          <div class="rate-grid" data-field="enjoyment">
+            <button type="button" data-value="1">1</button>
+            <button type="button" data-value="2">2</button>
+            <button type="button" data-value="3">3</button>
+            <button type="button" data-value="4">4</button>
+            <button type="button" data-value="5">5</button>
+          </div>
+          <div class="rate-labels"><span>Gar nicht</span><span>Super</span></div>
+        </fieldset>
+
+        <fieldset>
+          <legend>War klar, was zu tun ist?</legend>
+          <div class="rate-grid" data-field="clarity">
+            <button type="button" data-value="1">1</button>
+            <button type="button" data-value="2">2</button>
+            <button type="button" data-value="3">3</button>
+            <button type="button" data-value="4">4</button>
+            <button type="button" data-value="5">5</button>
+          </div>
+          <div class="rate-labels"><span>Unklar</span><span>Sehr klar</span></div>
+        </fieldset>
+
+        <fieldset>
+          <legend>Wie schwer war es?</legend>
+          <div class="rate-grid three text" data-field="difficulty">
+            <button type="button" data-value="too_easy">Zu leicht</button>
+            <button type="button" data-value="just_right">Passend</button>
+            <button type="button" data-value="too_hard">Zu schwer</button>
+          </div>
+        </fieldset>
+
+        <fieldset>
+          <legend>Soll diese Aufgabe in die finale Version?</legend>
+          <div class="rate-grid two text" data-field="keep">
+            <button type="button" data-value="true">Ja</button>
+            <button type="button" data-value="false">Nein</button>
+          </div>
+        </fieldset>
+
+        <label>Anmerkung (optional)
+          <textarea id="comment" maxlength="500" rows="3"></textarea>
+        </label>
+        <button id="submitRating" type="submit" class="big-btn primary" disabled>Absenden</button>
+        <p id="rateError" class="error"></p>
+      </form>
     </section>
 
     <!-- Done -->
     <section id="done" class="hidden">
-      <h1>Thanks!</h1>
-      <p class="muted">Your rating was saved.</p>
-      <button id="againBtn" class="big-btn primary">Next player</button>
+      <h1>Danke!</h1>
+      <p class="muted">Deine Rückmeldung wurde gespeichert.</p>
+      <button id="againBtn" class="big-btn primary">Nächste Person</button>
     </section>
   </main>
 
