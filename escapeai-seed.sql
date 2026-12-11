@@ -1,11 +1,16 @@
--- EscapeAI: create the database and seed it with the 14 test challenges and the 3 admin accounts.
--- Schema matches server.js. Safe to re-run: existing rows are left alone (INSERT IGNORE).
+-- EscapeAI: create the database and seed it with the 14 test challenges, the 3 admin accounts and
+-- the 5 responsible-person accounts. Every challenge must have a responsible person; the seeded
+-- challenges are each assigned to a random responsible account.
+-- Schema matches server.js. Re-running drops and recreates the database.
 --
 -- Usage:
 --   mysql -h127.0.0.1 -uroot -p < escapeai-seed.sql
 --
--- Admin accounts: jane.wirz@online.gibz.ch, paul.sturm@online.gibz.ch, hsmorodskyi@online.gibz.ch
+-- Admin accounts: jwirz@online.gibz.ch, psturm@online.gibz.ch, hsmorodskyi@online.gibz.ch
 -- Password for all three: admin  (change it after the first login)
+--
+-- Responsible accounts: responsible1@online.gibz.ch … responsible5@online.gibz.ch
+-- Password for responsibleN is responsibleN  (dummy accounts, change before anything real uses this)
 
 DROP DATABASE IF EXISTS EscapeAI;
 CREATE DATABASE EscapeAI CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
@@ -17,7 +22,7 @@ CREATE TABLE IF NOT EXISTS users (
   id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
   email VARCHAR(190) NOT NULL UNIQUE,
   password_hash VARCHAR(255) NOT NULL,
-  role ENUM('admin', 'user') NOT NULL DEFAULT 'user',
+  role ENUM('admin', 'user', 'responsible') NOT NULL DEFAULT 'user',
   created_at BIGINT NOT NULL
 );
 
@@ -25,9 +30,11 @@ CREATE TABLE IF NOT EXISTS challenges (
   id VARCHAR(40) NOT NULL PRIMARY KEY,
   seq INT UNSIGNED NOT NULL AUTO_INCREMENT UNIQUE,
   author_id INT UNSIGNED NULL,
+  responsible_id INT UNSIGNED NOT NULL,
   current_version_id INT UNSIGNED NULL,
   created_at BIGINT NOT NULL,
-  CONSTRAINT challenges_author FOREIGN KEY (author_id) REFERENCES users (id) ON DELETE SET NULL
+  CONSTRAINT challenges_author FOREIGN KEY (author_id) REFERENCES users (id) ON DELETE SET NULL,
+  CONSTRAINT challenges_responsible FOREIGN KEY (responsible_id) REFERENCES users (id) ON DELETE RESTRICT
 );
 
 CREATE TABLE IF NOT EXISTS challenge_versions (
@@ -76,23 +83,34 @@ INSERT IGNORE INTO users (id, email, password_hash, role, created_at) VALUES
   (2, 'psturm@online.gibz.ch', 'scrypt$03f15acfd8d52ac26a0e42db62725e36$8b9b9a29088e57c3563646f5c64a5583da8bb0acde1f6aa7346225010306b42b3fdcb3cadc2487895e0bb6c5863b10d14475ffb5aa214e7ad083dcfd1c56f7a8', 'admin', 1795770899318),
   (3, 'hsmorodskyi@online.gibz.ch', 'scrypt$982d54d6786e38bddcb47ccb583b4652$5cec52a3c4a27cd2dce153b7ad99199530d68230e73596ab751785f26058a1f8c6f330746f339abd34bd10e1716afd6a83096cfe668efd602e8718862e8eb720', 'admin', 1795770899383);
 
+-- ---------- responsible-person accounts (dummy data, password = username) ----------
+-- Every challenge must name one of these accounts. Passwords are responsible1 … responsible5.
+
+INSERT IGNORE INTO users (id, email, password_hash, role, created_at) VALUES
+  (4, 'responsible1@online.gibz.ch', 'scrypt$9680af00f1c3b5a5826db036cae47cfc$3da6993eea74e4559ce671fcacd80072f93b2f769773bdb18c614fcc4ca8165bb39ce5b62f5b75e3303c006756960383814dbd1c50e16714a506118c0794537a', 'responsible', 1795770900000),
+  (5, 'responsible2@online.gibz.ch', 'scrypt$9011772496c067c3da70c47f8f2b7674$877eb4f5c2faa6770497f52adfa3bf843780a19dd8e8643e99ee546c2a1ec6e570a7b08a29730a32075313d55d6c2a5250f5792d2ce95218f5ece90fd26f9bda', 'responsible', 1795770900001),
+  (6, 'responsible3@online.gibz.ch', 'scrypt$caf6240918dc6d687020e5ce9c3f52ed$1bba889d2e8e653f05f42031946dde61974d0c1137f82ea3c1dea48c0a1c8d18f0bbe8a139096ff89e38aea852e59bcb7ad9a0b4a7f91ecc19ff037b433dfdda', 'responsible', 1795770900002),
+  (7, 'responsible4@online.gibz.ch', 'scrypt$200c5337a1071c39f27117355a8c2586$9ea55e0c00dcf3d674687a07002495bb496014be3233487caaa2a6fc62d2a8fd5e0e60159e840fa7794d1cf7a6e2e3d2c4727222eef11991f66c5eeade803ba0', 'responsible', 1795770900003),
+  (8, 'responsible5@online.gibz.ch', 'scrypt$39a9b5fd5fb6eaccfc804257f4d604a2$2c0846521c4b0ab446c3938b68fe01f351ad9e159d491b2507c661914b8e7026ab4f97cadc98a0a75d3ca920dfc1fb6c83cd479c05ad30db7e4c9916a3bbb59a', 'responsible', 1795770900004);
+
 -- ---------- test challenges (published version 1 each) ----------
 
-INSERT IGNORE INTO challenges (id, author_id, current_version_id, created_at) VALUES
-  ('p02', NULL, NULL, 1796342400000),
-  ('p03', NULL, NULL, 1796342400000),
-  ('p04a', NULL, NULL, 1796342400000),
-  ('p04b', NULL, NULL, 1796342400000),
-  ('p05', NULL, NULL, 1796342400000),
-  ('p06', NULL, NULL, 1796342400000),
-  ('p07', NULL, NULL, 1796342400000),
-  ('p08', NULL, NULL, 1796342400000),
-  ('p09', NULL, NULL, 1796342400000),
-  ('p10', NULL, NULL, 1796342400000),
-  ('p11', NULL, NULL, 1796342400000),
-  ('p13', NULL, NULL, 1796342400000),
-  ('p19', NULL, NULL, 1796342400000),
-  ('p20', NULL, NULL, 1796342400000);
+-- Each challenge is assigned to a random one of the five responsible accounts (ids 4-8).
+INSERT IGNORE INTO challenges (id, author_id, responsible_id, current_version_id, created_at) VALUES
+  ('p02',  NULL, 4 + FLOOR(RAND() * 5), NULL, 1796342400000),
+  ('p03',  NULL, 4 + FLOOR(RAND() * 5), NULL, 1796342400000),
+  ('p04a', NULL, 4 + FLOOR(RAND() * 5), NULL, 1796342400000),
+  ('p04b', NULL, 4 + FLOOR(RAND() * 5), NULL, 1796342400000),
+  ('p05',  NULL, 4 + FLOOR(RAND() * 5), NULL, 1796342400000),
+  ('p06',  NULL, 4 + FLOOR(RAND() * 5), NULL, 1796342400000),
+  ('p07',  NULL, 4 + FLOOR(RAND() * 5), NULL, 1796342400000),
+  ('p08',  NULL, 4 + FLOOR(RAND() * 5), NULL, 1796342400000),
+  ('p09',  NULL, 4 + FLOOR(RAND() * 5), NULL, 1796342400000),
+  ('p10',  NULL, 4 + FLOOR(RAND() * 5), NULL, 1796342400000),
+  ('p11',  NULL, 4 + FLOOR(RAND() * 5), NULL, 1796342400000),
+  ('p13',  NULL, 4 + FLOOR(RAND() * 5), NULL, 1796342400000),
+  ('p19',  NULL, 4 + FLOOR(RAND() * 5), NULL, 1796342400000),
+  ('p20',  NULL, 4 + FLOOR(RAND() * 5), NULL, 1796342400000);
 
 INSERT IGNORE INTO challenge_versions
   (challenge_id, version, state, title, location, category, difficulty, hints, status, note, created_by, created_at, decided_by, decided_at)

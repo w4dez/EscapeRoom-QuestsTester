@@ -50,7 +50,7 @@
       <p>This site is still in progress. Check back for challenge testing in a bit.</p>
     </section>
 
-    <!-- Editor: admins see every challenge, users see the ones they author -->
+    <!-- Editor: admins see every challenge, responsible people see their assigned ones, users see the ones they author -->
     <section id="editor" class="hidden">
       <div class="split">
         <aside class="card">
@@ -81,6 +81,9 @@
               </label>
               <label>Author
                 <select id="author"></select>
+              </label>
+              <label>Responsible person
+                <select id="responsible"></select>
               </label>
             </div>
 
@@ -150,7 +153,7 @@
       <!-- Users (admins only) -->
       <section id="usersCard" class="card hidden" style="margin-top: 1.5rem;">
         <h2>Users</h2>
-        <p class="muted">Admins manage users and roles. Regular users create and edit the challenges they author.</p>
+        <p class="muted">Admins manage users and roles. Regular users create and edit the challenges they author; responsible people are assigned to challenges by an admin.</p>
         <table>
           <thead>
             <tr><th>Email</th><th>Role</th><th></th></tr>
@@ -170,6 +173,7 @@
           <label>Role
             <select id="newRole">
               <option value="user" selected>Regular user</option>
+              <option value="responsible">Responsible person</option>
               <option value="admin">Admin</option>
             </select>
           </label>

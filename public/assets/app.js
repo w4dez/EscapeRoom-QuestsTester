@@ -6,8 +6,9 @@ let selectedId = null;        // null = creating a new challenge
 let liveUrl = '';
 let me = null;                // logged-in user: { id, email, role }
 let users = [];               // admins: every account (author picker, user list); others: only themselves
+let responsibleUsers = [];    // accounts with the responsible role (challenge assignment)
 
-const ROLE_LABELS = { admin: 'Admin', user: 'Regular user' };
+const ROLE_LABELS = { admin: 'Admin', user: 'Regular user', responsible: 'Responsible person' };
 const STATUS_LABELS = {
   idea: 'Idea',
   in_progress: 'In progress',
@@ -16,6 +17,7 @@ const STATUS_LABELS = {
 };
 const STATE_LABELS = { pending: 'Pending review', accepted: 'Accepted', rejected: 'Rejected' };
 const isAdmin = () => me?.role === 'admin';
+const isResponsible = () => me?.role === 'responsible';
 
 async function api(method, path, body) {
   const res = await fetch(path, {
@@ -53,6 +55,7 @@ function showEditor() {
   $('waiting').classList.add('hidden');
   $('logout').classList.remove('hidden');
   $('editor').classList.remove('hidden');
+  $('newBtn').classList.toggle('hidden', isResponsible());
   $('who').textContent = `${me.email} · ${ROLE_LABELS[me.role]}`;
 }
 
@@ -71,6 +74,7 @@ function renderList() {
       c.current ? STATUS_LABELS[c.current.status] : 'Not published',
       c.pendingCount ? `${c.pendingCount} pending` : null,
       isAdmin() ? c.authorEmail : null,
+      isAdmin() && c.responsibleEmail ? `resp. ${c.responsibleEmail}` : null,
     ];
     small.textContent = parts.filter(Boolean).join(' · ');
     btn.appendChild(small);
@@ -94,21 +98,45 @@ async function loadChallenges() {
 
 const lines = (text) => text.split('\n').map((s) => s.trim()).filter(Boolean);
 
-function fillAuthorPicker(selectedAuthorId) {
+function fillAuthorPicker(selectedAuthorId, selectedAuthorEmail) {
   const select = $('author');
   select.replaceChildren();
   if (isAdmin()) select.add(new Option('No author', ''));
-  for (const u of users) select.add(new Option(u.email, String(u.id)));
+  let known = false;
+  for (const u of users) {
+    select.add(new Option(u.email, String(u.id)));
+    if (selectedAuthorId != null && u.id === selectedAuthorId) known = true;
+  }
+  // Non-admins only get their own account in the list, so keep the real author visible.
+  if (selectedAuthorId != null && !known) select.add(new Option(selectedAuthorEmail ?? 'Unknown author', String(selectedAuthorId)));
   select.value = selectedAuthorId == null ? '' : String(selectedAuthorId);
-  // Only admins can reassign authors. Everyone else sees who the author is.
-  select.disabled = !isAdmin();
 }
 
-function fillForm(v, authorId) {
+function fillResponsiblePicker(selectedResponsibleId) {
+  const select = $('responsible');
+  select.replaceChildren();
+  select.add(new Option('Choose…', ''));
+  for (const u of responsibleUsers) select.add(new Option(u.email, String(u.id)));
+  select.value = selectedResponsibleId == null ? '' : String(selectedResponsibleId);
+}
+
+// Responsible people see their challenges read-only. Only admins may reassign author or responsible.
+function setFormReadOnly(readonly) {
+  for (const el of $('form').querySelectorAll('input, textarea')) el.disabled = readonly;
+  $('status').disabled = readonly;
+  $('difficulty').disabled = readonly;
+  $('author').disabled = readonly || !isAdmin();
+  $('responsible').disabled = readonly || (!isAdmin() && selectedId != null);
+  $('saveBtn').disabled = readonly;
+  $('deleteBtn').disabled = readonly;
+}
+
+function fillForm(v, authorId, responsibleId, authorEmail) {
   $('formTitle').textContent = v ? v.title || 'Untitled' : 'New challenge';
   $('title').value = v?.title ?? '';
   $('status').value = v?.status ?? 'idea';
-  fillAuthorPicker(authorId === undefined ? me.id : authorId);
+  fillAuthorPicker(authorId === undefined ? me.id : authorId, authorEmail);
+  fillResponsiblePicker(responsibleId ?? null);
   $('location').value = v?.location ?? '';
   $('category').value = v?.category ?? '';
   $('difficulty').value = String(v?.difficulty ?? 2);
@@ -116,6 +144,7 @@ function fillForm(v, authorId) {
   $('note').value = '';
   $('saveBtn').textContent = isAdmin() ? 'Save and publish' : 'Submit for review';
   $('deleteBtn').classList.toggle('hidden', !selectedId);
+  setFormReadOnly(isResponsible());
   $('formError').textContent = '';
   $('saveStatus').textContent = '';
 }
@@ -139,7 +168,7 @@ function selectedChallenge() {
 function select(id) {
   selectedId = id;
   const c = selectedChallenge();
-  fillForm(c?.latest ?? null, c?.authorId);
+  fillForm(c?.latest ?? null, c?.authorId, c?.responsibleId, c?.authorEmail);
   $('pendingNotice').classList.toggle('hidden', !(c && c.pendingCount));
   if (c && c.pendingCount) {
     $('pendingNotice').textContent = `${c.pendingCount} pending version(s) waiting for an admin.`;
@@ -189,7 +218,8 @@ async function loadVersions(challengeId) {
     const actions = document.createElement('td');
     actions.className = 'row';
     actions.append(actionButton('Load', () => {
-      fillForm(v, selectedChallenge()?.authorId);
+      const c = selectedChallenge();
+      fillForm(v, c?.authorId, c?.responsibleId, c?.authorEmail);
       $('note').value = '';
       $('formError').textContent = `Loaded v${v.version}. Edit it and save to make a new version.`;
     }));
@@ -289,7 +319,7 @@ async function refreshUsers() {
         if (password) userAction(() => api('PUT', `/api/admin/users/${u.id}`, { password }));
       }, { disabled: self }),
       actionButton('Delete', () => {
-        if (confirm(`Delete ${u.email}? Challenges they authored stay, but without an author.`)) {
+        if (confirm(`Delete ${u.email}? Challenges they authored stay, but without an author. A responsible person must be reassigned first.`)) {
           userAction(() => api('DELETE', `/api/admin/users/${u.id}`));
         }
       }, { danger: true, disabled: self }),
@@ -344,17 +374,20 @@ $('form').addEventListener('submit', async (e) => {
   $('saveStatus').textContent = 'Saving…';
   try {
     const body = readForm();
+    const author = $('author').value === '' ? null : Number($('author').value);
+    const responsible = $('responsible').value === '' ? null : Number($('responsible').value);
     let result;
     if (selectedId) {
       result = await api('POST', `/api/challenges/${selectedId}/versions`, body);
-      const author = $('author').value === '' ? null : Number($('author').value);
       const c = selectedChallenge();
       if (isAdmin() && c && author !== c.authorId) {
         await api('PUT', `/api/challenges/${selectedId}/author`, { authorId: author });
       }
+      if (isAdmin() && c && responsible !== c.responsibleId) {
+        await api('PUT', `/api/challenges/${selectedId}/responsible`, { responsibleId: responsible });
+      }
     } else {
-      const author = $('author').value === '' ? null : Number($('author').value);
-      result = await api('POST', '/api/challenges', { ...body, authorId: isAdmin() ? author : undefined });
+      result = await api('POST', '/api/challenges', { ...body, authorId: isAdmin() ? author : undefined, responsibleId: responsible });
       selectedId = result.id;
     }
     const verb = result.state === 'accepted' ? `Published as v${result.version}` : `Submitted v${result.version} for review`;
@@ -408,6 +441,7 @@ async function start() {
   if (!isAdmin() && challenges.length === 0) return showWaiting();
 
   users = isAdmin() ? await api('GET', '/api/admin/users') : [me];
+  responsibleUsers = await api('GET', '/api/responsible');
   showEditor();
   if (isAdmin()) {
     $('usersCard').classList.remove('hidden');

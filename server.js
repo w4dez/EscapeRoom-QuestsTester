@@ -16,11 +16,12 @@ const DATABASE_URL = process.env.DATABASE_URL;
 const LIVE_URL = process.env.LIVE_URL || `http://localhost:${PORT}/live`;
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const COOKIE_NAME = 'ea_admin';
-const ROLES = ['admin', 'user'];
+const ROLES = ['admin', 'user', 'responsible'];
 const STATUSES = ['idea', 'in_progress', 'ready_for_testing', 'official'];
 const FELT_DIFFICULTIES = ['too_easy', 'just_right', 'too_hard'];
-// admin: edits everything directly, accepts or rejects versions, manages users and authors.
+// admin: edits everything directly, accepts or rejects versions, manages users, authors and responsible people.
 // user: creates and edits challenges they author. Their edits become pending versions until an admin accepts them.
+// responsible: named accountable person on challenges. Sees the challenges they are responsible for, read-only.
 
 if (!DATABASE_URL) {
   console.error('DATABASE_URL is not set, e.g. mysql://user:pass@127.0.0.1:3306/EscapeAI');
@@ -136,8 +137,11 @@ const VERSION_SELECT = `SELECT v.*, cb.email AS created_by_email, dd.email AS de
   LEFT JOIN users cb ON cb.id = v.created_by
   LEFT JOIN users dd ON dd.id = v.decided_by`;
 
-const CHALLENGE_SELECT = `SELECT c.id, c.author_id, c.current_version_id, c.created_at, ua.email AS author_email
-  FROM challenges c LEFT JOIN users ua ON ua.id = c.author_id`;
+const CHALLENGE_SELECT = `SELECT c.id, c.author_id, c.responsible_id, c.current_version_id, c.created_at,
+    ua.email AS author_email, ur.email AS responsible_email
+  FROM challenges c
+  LEFT JOIN users ua ON ua.id = c.author_id
+  LEFT JOIN users ur ON ur.id = c.responsible_id`;
 
 function toVersion(r) {
   return {
@@ -257,12 +261,19 @@ async function requireUser(req, roles = ROLES) {
 const isAdmin = (user) => user.role === 'admin';
 
 async function getChallengeMeta(id) {
-  const [rows] = await pool.query('SELECT id, author_id, current_version_id FROM challenges WHERE id = ?', [id]);
+  const [rows] = await pool.query('SELECT id, author_id, responsible_id, current_version_id FROM challenges WHERE id = ?', [id]);
   if (!rows.length) throw new HttpError(404, 'Challenge not found');
-  return { id: rows[0].id, authorId: rows[0].author_id, currentVersionId: rows[0].current_version_id };
+  return {
+    id: rows[0].id,
+    authorId: rows[0].author_id,
+    responsibleId: rows[0].responsible_id,
+    currentVersionId: rows[0].current_version_id,
+  };
 }
 
 const canEdit = (user, meta) => isAdmin(user) || meta.authorId === user.id;
+const canView = (user, meta) => canEdit(user, meta)
+  || (user.role === 'responsible' && meta.responsibleId === user.id);
 
 function startSession(res, status, userId, body) {
   const token = crypto.randomBytes(32).toString('hex');
@@ -275,6 +286,14 @@ function startSession(res, status, userId, body) {
 async function existingUserId(value) {
   const [rows] = await pool.query('SELECT id FROM users WHERE id = ?', [Number(value)]);
   if (!rows.length) throw new HttpError(400, 'Author not found');
+  return rows[0].id;
+}
+
+// Every challenge must name a responsible person. Only accounts with the responsible role qualify.
+async function existingResponsibleId(value) {
+  if (value == null || value === '') throw new HttpError(400, 'Choose a responsible person for the challenge');
+  const [rows] = await pool.query("SELECT id FROM users WHERE id = ? AND role = 'responsible'", [Number(value)]);
+  if (!rows.length) throw new HttpError(400, 'Responsible person not found (the account must have the responsible role)');
   return rows[0].id;
 }
 
@@ -326,10 +345,13 @@ async function getVersionById(id) {
 }
 
 // What the admin editor shows: every challenge the user may see, with its current and latest version.
+// Admins see all, responsible people see the ones assigned to them, users see the ones they author.
 async function loadManagedChallenges(user) {
   const [challengeRows] = isAdmin(user)
     ? await pool.query(`${CHALLENGE_SELECT} ORDER BY c.seq`)
-    : await pool.query(`${CHALLENGE_SELECT} WHERE c.author_id = ? ORDER BY c.seq`, [user.id]);
+    : user.role === 'responsible'
+      ? await pool.query(`${CHALLENGE_SELECT} WHERE c.responsible_id = ? ORDER BY c.seq`, [user.id])
+      : await pool.query(`${CHALLENGE_SELECT} WHERE c.author_id = ? ORDER BY c.seq`, [user.id]);
   const [versionRows] = await pool.query(VERSION_SELECT);
   const versions = versionRows.map(toVersion);
   return challengeRows.map((r) => {
@@ -338,6 +360,8 @@ async function loadManagedChallenges(user) {
       id: r.id,
       authorId: r.author_id,
       authorEmail: r.author_email,
+      responsibleId: r.responsible_id,
+      responsibleEmail: r.responsible_email,
       createdAt: Number(r.created_at),
       current: mine.find((v) => v.versionId === r.current_version_id) ?? null,
       latest: mine.reduce((a, b) => (!a || b.version > a.version ? b : a), null),
@@ -454,7 +478,7 @@ async function handleApi(req, res, url) {
     return sendJson(res, 200, { authed: Boolean(user), user });
   }
 
-  // ----- challenges the user can see (admin: all, user: authored) -----
+  // ----- challenges the user can see (admin: all, responsible: assigned, user: authored) -----
 
   if (method === 'GET' && p === '/api/admin/challenges') {
     const user = await requireUser(req);
@@ -463,14 +487,23 @@ async function handleApi(req, res, url) {
 
   if (method === 'GET' && p === '/api/stats') {
     const user = await requireUser(req);
-    const [challengeRows] = await pool.query('SELECT id, author_id FROM challenges');
-    const visible = challengeRows.filter((c) => isAdmin(user) || c.author_id === user.id);
+    const [challengeRows] = await pool.query('SELECT id, author_id, responsible_id FROM challenges');
+    const visible = challengeRows.filter((c) => isAdmin(user)
+      || c.author_id === user.id
+      || (user.role === 'responsible' && c.responsible_id === user.id));
     const attempts = await loadAttempts();
     return sendJson(res, 200, Object.fromEntries(
       visible.map((c) => [c.id, summarize(attempts.filter((a) => a.challengeId === c.id))])));
   }
 
   // ----- users (admins only) -----
+
+  // Anyone logged in needs the responsible-people list to create a challenge.
+  if (method === 'GET' && p === '/api/responsible') {
+    await requireUser(req);
+    const [rows] = await pool.query("SELECT id, email FROM users WHERE role = 'responsible' ORDER BY email");
+    return sendJson(res, 200, rows);
+  }
 
   if (method === 'GET' && p === '/api/admin/users') {
     await requireUser(req, ['admin']);
@@ -502,14 +535,27 @@ async function handleApi(req, res, url) {
     if (id === admin.id) throw new HttpError(409, 'You cannot change or delete your own account here');
 
     if (method === 'DELETE') {
-      const [result] = await pool.query('DELETE FROM users WHERE id = ?', [id]);
+      let result;
+      try {
+        [result] = await pool.query('DELETE FROM users WHERE id = ?', [id]);
+      } catch (err) {
+        if (err.code === 'ER_ROW_IS_REFERENCED_2') {
+          throw new HttpError(409, 'This user is responsible for challenges. Reassign those challenges first.');
+        }
+        throw err;
+      }
       if (!result.affectedRows) throw new HttpError(404, 'User not found');
       return sendJson(res, 200, { ok: true });
     }
 
     const body = await readJson(req);
     if (body.role !== undefined) {
-      await pool.query('UPDATE users SET role = ? WHERE id = ?', [cleanRole(body.role), id]);
+      const role = cleanRole(body.role);
+      if (role !== 'responsible') {
+        const [[{ n }]] = await pool.query('SELECT COUNT(*) AS n FROM challenges WHERE responsible_id = ?', [id]);
+        if (n) throw new HttpError(409, 'This user is responsible for challenges. Reassign those challenges first.');
+      }
+      await pool.query('UPDATE users SET role = ? WHERE id = ?', [role, id]);
     }
     if (body.password !== undefined) {
       await pool.query('UPDATE users SET password_hash = ? WHERE id = ?', [hashPassword(cleanPassword(body.password)), id]);
@@ -521,18 +567,20 @@ async function handleApi(req, res, url) {
 
   // ----- challenges -----
 
-  // Any user creates a challenge; they become its author. Admins may name another author.
+  // Admin or user creates a challenge; a responsible person is mandatory.
   if (method === 'POST' && p === '/api/challenges') {
-    const user = await requireUser(req);
+    const user = await requireUser(req, ['admin', 'user']);
     const body = await readJson(req);
     const v = cleanVersion(body);
     if (!isAdmin(user) && !v.note) throw new HttpError(400, 'Add a note describing the challenge and what you expect players to experience');
     const authorId = isAdmin(user) && body.authorId != null && body.authorId !== ''
       ? await existingUserId(body.authorId)
       : user.id;
+    const responsibleId = await existingResponsibleId(body.responsibleId);
     const id = crypto.randomUUID().slice(0, 8);
     const result = await inTransaction(async (conn) => {
-      await conn.query('INSERT INTO challenges (id, author_id, created_at) VALUES (?, ?, ?)', [id, authorId, Date.now()]);
+      await conn.query('INSERT INTO challenges (id, author_id, responsible_id, created_at) VALUES (?, ?, ?, ?)',
+        [id, authorId, responsibleId, Date.now()]);
       return insertVersion(conn, id, v, user);
     });
     return sendJson(res, 201, { id, ...result });
@@ -570,13 +618,25 @@ async function handleApi(req, res, url) {
     return sendJson(res, 200, { ok: true });
   }
 
-  // Version history with per-version metrics, newest first. Admin and author only.
+  // Admin only: who is accountable for the challenge. Never empty.
+  const responsibleMatch = p.match(/^\/api\/challenges\/([\w-]+)\/responsible$/);
+  if (method === 'PUT' && responsibleMatch) {
+    await requireUser(req, ['admin']);
+    const id = responsibleMatch[1];
+    const body = await readJson(req);
+    const responsibleId = await existingResponsibleId(body.responsibleId);
+    await getChallengeMeta(id);
+    await pool.query('UPDATE challenges SET responsible_id = ? WHERE id = ?', [responsibleId, id]);
+    return sendJson(res, 200, { ok: true });
+  }
+
+  // Version history with per-version metrics, newest first. Admin, author and responsible person.
   const versionsMatch = p.match(/^\/api\/challenges\/([\w-]+)\/versions$/);
   if (versionsMatch) {
     const id = versionsMatch[1];
     const user = await requireUser(req);
     const meta = await getChallengeMeta(id);
-    if (!canEdit(user, meta)) throw new HttpError(403, 'Only the author or an admin can see this challenge');
+    if (!canView(user, meta)) throw new HttpError(403, 'Only the author, the responsible person or an admin can see this challenge');
 
     if (method === 'GET') {
       const [rows] = await pool.query(`${VERSION_SELECT} WHERE v.challenge_id = ? ORDER BY v.version DESC`, [id]);
@@ -588,6 +648,7 @@ async function handleApi(req, res, url) {
     }
 
     if (method === 'POST') {
+      if (!canEdit(user, meta)) throw new HttpError(403, 'Only the author or an admin can change this challenge');
       const body = await readJson(req);
       const v = cleanVersion(body);
       if (!isAdmin(user) && !v.note) throw new HttpError(400, 'Add a note describing what you changed and how you expect the metrics to change');

@@ -9,7 +9,7 @@ npm install
 DATABASE_URL='mysql://user:password@127.0.0.1:3306/EscapeAI' PORT=3000 node server.js
 ```
 
-Create the database with the seed script `escapeai-seed.sql`: it creates `EscapeAI` with the schema, the three admin accounts (password `admin`) and the 14 test challenges from the Projektbeschreibungen Technik (`p02` … `p20`, one per selectable project; P04 is split into `p04a` and `p04b`). At startup the server checks that the tables exist, and warns if there are no accounts.
+Create the database with the seed script `escapeai-seed.sql`: it recreates `EscapeAI` with the schema, the three admin accounts (password `admin`), five responsible-person accounts (`responsible1` … `responsible5`, password = username) and the 14 test challenges from the Projektbeschreibungen Technik (`p02` … `p20`, one per selectable project; P04 is split into `p04a` and `p04b`). Each seeded challenge is assigned to a random responsible person. At startup the server checks that the tables exist, and warns if there are no accounts.
 
 Local testing:
 
@@ -19,15 +19,16 @@ Local testing:
 ## Accounts and roles
 
 - The homepage asks for email and password. Anyone can register there, which creates a regular user.
-- `admin`: sees every challenge, publishes changes directly, accepts or rejects pending versions, reassigns authors, and manages users and roles.
+- `admin`: sees every challenge, publishes changes directly, accepts or rejects pending versions, reassigns authors and responsible people, and manages users and roles.
 - `user`: sees only the challenges they author. Their edits are saved as pending versions until an admin accepts them. A user with no authored challenges sees an "in progress" notice instead of the editor.
+- `responsible`: the accountable person named on a challenge. Sees the challenges they are responsible for, read-only. Only accounts with this role can be assigned, and every challenge must have one; an admin reassigns them. An account that is responsible for challenges cannot be deleted or have its role changed until those challenges are reassigned.
 - An admin cannot change or delete their own account from the Users panel.
 - Sessions are in memory, so a restart logs everyone out.
-- Change the seeded `admin` passwords before anything real uses this.
+- Change the seeded `admin` and `responsible` passwords before anything real uses this.
 
 ## Challenges and versions
 
-- Every challenge has an author and an ordered list of versions. Each version stores a title, location (Raum), Kennung (e.g. `M-02`), difficulty (1–3), hints in order, a status (`idea`, `in_progress`, `ready_for_testing`, `official`), and a note. Descriptions, steps and materials are not stored: the players only get the title, the stopwatch, the hints and the feedback questions.
+- Every challenge has an author, a responsible person and an ordered list of versions. The responsible person is mandatory and must be an account with the `responsible` role. Each version stores a title, location (Raum), Kennung (e.g. `M-02`), difficulty (1–3), hints in order, a status (`idea`, `in_progress`, `ready_for_testing`, `official`), and a note. Descriptions, steps and materials are not stored: the players only get the title, the stopwatch, the hints and the feedback questions.
 - The note says what changed and how the author expects the metrics to change. Authors must write one. Admins may leave it empty.
 - Only the current accepted version is published to players. A run keeps the version it started with.
 - Attempts record the version they used, so the version table shows per-version stats (attempts, time, hints, enjoyment, clarity, felt difficulty, keep share). That is how you decide which challenges stay and what to change.
@@ -58,15 +59,17 @@ The version table shows the averages, the difficulty votes and the share of "kee
 | POST       | `/api/register`                          | `{email, password}`, creates a regular user and logs in                           |
 | POST       | `/api/logout`                            |                                                                                   |
 | GET        | `/api/admin/session`                     | current user or `null`                                                            |
-| GET        | `/api/admin/challenges`                  | logged in: admin sees all, user sees authored                                     |
+| GET        | `/api/admin/challenges`                  | logged in: admin sees all, responsible sees assigned, user sees authored          |
 | GET        | `/api/stats`                             | logged in, same visibility as above                                               |
-| POST       | `/api/challenges`                        | logged in: creates a challenge and version 1 (pending unless admin)               |
+| POST       | `/api/challenges`                        | admin or user: creates a challenge and version 1 (pending unless admin); `responsibleId` required |
 | DELETE     | `/api/challenges/:id`                    | author or admin                                                                   |
-| GET        | `/api/challenges/:id/versions`           | author or admin, includes per-version stats                                       |
+| GET        | `/api/challenges/:id/versions`           | author, responsible person or admin, includes per-version stats                   |
 | POST       | `/api/challenges/:id/versions`           | author or admin: new version (pending unless admin). Note required for non-admins |
 | POST       | `/api/challenges/:id/versions/:n/accept` | admin, pending versions only                                                      |
 | POST       | `/api/challenges/:id/versions/:n/reject` | admin, pending versions only                                                      |
 | PUT        | `/api/challenges/:id/author`             | admin, `{authorId}` or `null`                                                     |
+| PUT        | `/api/challenges/:id/responsible`        | admin, `{responsibleId}`, must be a `responsible` account                         |
+| GET        | `/api/responsible`                       | logged in, list of responsible-person accounts                                    |
 | GET/POST   | `/api/admin/users`                       | admin only; POST `{email, password, role}`                                        |
 | PUT/DELETE | `/api/admin/users/:id`                   | admin only; PUT `{role?, password?}`                                              |
 | POST       | `/api/attempts`                          | `{challengeId}`, starts the timer on the published version                        |
@@ -85,7 +88,7 @@ The schema changed for the test phase. On a database created from the earlier se
 
 ## Prototype limits
 
-- Passwords are scrypt-hashed, but the seeded ones are `admin`.
+- Passwords are scrypt-hashed, but the seeded admin ones are `admin` and the seeded responsible ones are `responsibleN`.
 - Open registration: anyone who can reach the app can create an account. Regular users can only edit their own challenges, but you may want to restrict registration to school addresses.
 - Admin sessions are in memory, so a restart logs everyone out.
 - No email verification or Microsoft login yet (see the Entra ID plan).
