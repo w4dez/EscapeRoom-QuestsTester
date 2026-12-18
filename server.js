@@ -28,7 +28,7 @@ if (!DATABASE_URL) {
   process.exit(1);
 }
 
-const pool = mysql.createPool(DATABASE_URL);
+const pool = mysql.createPool(DATABASE_URL, { charset: 'utf8mb4' });
 
 const PAGES = { app: 'index.html', live: 'live.html' };
 const MIME = {
